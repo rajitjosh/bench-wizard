@@ -139,6 +139,35 @@ class SitesTest(unittest.TestCase):
         self.assertIn("Unknown column", found["error"])
         self.assertIsNone(sites.diagnose("Migrating a.localhost\nall good\n"))
 
+    def test_diagnose_install_names_the_other_app_that_broke_it(self):
+        failed = ('$ bench --site s install-app helpdesk\n'
+                  '  File "apps/frappe/frappe/installer.py", line 328, in install_app\n'
+                  '  File "apps/helpdesk/helpdesk/setup/install.py", line 174, in add_default_agent_groups\n'
+                  '  File "apps/frappe/frappe/model/document.py", line 1510, in runner\n'
+                  '  File "apps/informatics/informatics/informatics/api.py", line 97, in validate_unique_email_account\n'
+                  "builtins.AttributeError: 'HDTeam' object has no attribute 'custom_email_account'\nexit code 1\n")
+        found = sites.diagnose_install(failed, "helpdesk")
+        self.assertEqual(found["kind"], "informatics broke it")
+        self.assertIn("informatics/informatics/informatics/api.py:97", found["hint"])
+        self.assertIn("custom_email_account", found["error"])
+        # the app's own failure, or an earlier attempt's in the same log, blames no other app
+        own = '$ bench --site s install-app helpdesk --force\n  File "/b/apps/helpdesk/x.py", line 1, in f\nValueError: x\n'
+        self.assertIsNone(sites.diagnose_install(own, "helpdesk"))
+        self.assertIsNone(sites.diagnose_install(failed + own, "helpdesk"))
+
+    def test_diagnose_install_tells_a_version_mismatch_apart(self):
+        failed = ('$ bench --site s install-app helpdesk --force\n'
+                  '  File "apps/helpdesk/helpdesk/setup/welcome_ticket.py", line 77, in create_ticket\n'
+                  '  File "apps/frappe/frappe/model/document.py", line 110, in import_controller\n'
+                  '  File "<frozen importlib._bootstrap>", line 241, in _call_with_frames_removed\n'
+                  '  File "apps/informatics/informatics/informatics/doctype/hd_ticket/hd_ticket.py", line 8, in <module>\n'
+                  "builtins.ImportError: cannot import name 'get_comments' from 'helpdesk.helpdesk.doctype.hd_ticket.api' "
+                  "(apps/helpdesk/helpdesk/helpdesk/doctype/hd_ticket/api.py)\nexit code 1\n")
+        found = sites.diagnose_install(failed, "helpdesk")
+        self.assertEqual(found["kind"], "informatics needs another helpdesk version")
+        self.assertIn("get_comments from helpdesk.helpdesk.doctype.hd_ticket.api", found["hint"])
+        self.assertIn("hd_ticket/hd_ticket.py:8", found["hint"])
+
 
 class PlansTest(unittest.TestCase):
     def test_migrate_can_back_up_each_site_first_in_the_same_step(self):

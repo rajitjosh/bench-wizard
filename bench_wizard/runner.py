@@ -7,7 +7,7 @@ import threading
 import time
 
 from .gitauth import scrub
-from .sites import diagnose
+from .sites import diagnose, diagnose_install
 
 
 class Runner:
@@ -64,9 +64,14 @@ class Runner:
         }
 
     def _diagnosis(self, step):
-        """Why a failed migrate failed: the patch it was in and what the error usually means."""
-        if self._states[step.id] == "failed" and step.id.startswith("migrate"):
+        """Why a failed migrate failed (the patch it was in and what the error usually means), or which other
+        app broke a failed install-app."""
+        if self._states[step.id] != "failed":
+            return None
+        if step.id.startswith("migrate"):
             return diagnose(self.read_log(step.id))
+        if step.id.startswith("install-"):
+            return diagnose_install(self.read_log(step.id), step.id[len("install-"):])
         return None
 
     def log_path(self, step_id):

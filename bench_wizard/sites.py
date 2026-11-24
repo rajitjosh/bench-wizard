@@ -246,3 +246,35 @@ def diagnose(output):
         return None
     return {"patch": patches[-1] if patches else "", "kind": kind, "hint": hint,
             "error": errors[-1].strip()[:500] if errors else ""}
+
+
+def diagnose_install(output, app):
+    """{patch, kind, hint, error} when another app's code broke install-app of `app`; None otherwise.
+
+    The other app is one already on the site that builds on `app`, so `app`'s setup runs its code. Two kinds:
+    - it imports from `app` something this version of `app` does not have (e.g. via override_doctype_class):
+      the two apps' versions do not match;
+    - anything else, e.g. a doc_events hook reading a custom field its fixtures add to `app`'s doctype, which
+      only migrate adds. Syncing those fixtures first does not help: their mandatory fields and other
+      customizations then break `app`'s own setup."""
+    output = (output or "").rsplit("\n$ ", 1)[-1]  # a retry appends to the log: read only the last command
+    frames = re.findall(r'File "(?:[^"]*/)?apps/([\w-]+)/([^"]+)", line (\d+), in (\S+)', output)
+    other = [f for f in frames if f[0] not in (app, "frappe")]
+    if not other:
+        return None
+    owner, path, line, func = other[-1]
+    errors = re.findall(r"^\s*(?:[\w.]+\.)?\w*(?:Error|Exception)\b: ?.*$", output, re.M)
+    error = errors[-1].strip()[:500] if errors else ""
+    where = f"{owner}/{path}:{line}"
+    missing = re.search(rf"cannot import name '(\w+)' from '({re.escape(app)}[\w.]*)'|No module named '({re.escape(app)}[\w.]*)'",
+                        error)
+    if missing:
+        what = f"{missing.group(1)} from {missing.group(2)}" if missing.group(1) else missing.group(3)
+        return {"patch": "", "kind": f"{owner} needs another {app} version", "error": error,
+                "hint": f"{owner} ({where}) imports {what}, which this version of {app} does not have, so retrying "
+                        f"fails the same way. Get the {app} branch or commit {owner} was built against, or update "
+                        f"{owner} for this {app}"}
+    return {"patch": "", "kind": f"{owner} broke it", "error": error,
+            "hint": f"{owner}'s {func} ({where}) failed while {app} was being installed: {app}'s setup runs "
+                    f"{owner}'s code because {owner} builds on {app}. Fix it in {owner} (for a custom field, read it "
+                    f"with doc.get), then Retry"}
