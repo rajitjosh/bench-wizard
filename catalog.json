@@ -1,5 +1,15 @@
 {
   "frappe_versions": {
+    "version-13": {
+      "title": "Version 13",
+      "python": "3.9",
+      "node": "14"
+    },
+    "version-14": {
+      "title": "Version 14",
+      "python": "3.10",
+      "node": "16"
+    },
     "version-15": {
       "title": "Version 15",
       "python": "3.11",
@@ -18,6 +28,8 @@
       "description": "The framework. Always installed first.",
       "repo": "https://github.com/frappe/frappe.git",
       "branches": {
+        "version-13": "version-13",
+        "version-14": "version-14",
         "version-15": "version-15",
         "version-16": "version-16"
       },
@@ -29,6 +41,8 @@
       "description": "Accounting, stock, sales, purchase and manufacturing.",
       "repo": "https://github.com/frappe/erpnext.git",
       "branches": {
+        "version-13": "version-13",
+        "version-14": "version-14",
         "version-15": "version-15",
         "version-16": "version-16"
       },
@@ -42,6 +56,7 @@
       "description": "GST, e-invoicing and e-way bill for ERPNext.",
       "repo": "https://github.com/resilient-tech/india-compliance.git",
       "branches": {
+        "version-14": "version-14",
         "version-15": "version-15",
         "version-16": "version-16"
       },

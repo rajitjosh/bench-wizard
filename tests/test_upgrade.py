@@ -121,6 +121,10 @@ class ReportTest(unittest.TestCase):
         self.assertEqual([r["name"] for r in upgrade.core_apps(str(folder), "mine", rows, cat)], ["frappe", "erpnext", "hrms"])
         self.assertEqual(upgrade.rules_for("version-15", "version-16"), "v15-v16")
         self.assertEqual(upgrade.rules_for("version-16", "version-17"), "none")
+        self.assertEqual(upgrade.rules_for("version-14", "version-15"), "v14-v15")
+        self.assertEqual(upgrade.rules_for("version-13", "version-16"), "v13-v14,v14-v15,v15-v16")
+        self.assertEqual(upgrade.rules_for("version-15", "version-17"), "v15-v16")
+        self.assertEqual(upgrade.rules_for("version-16", "version-15"), "none")
 
     def test_reports_are_read_worst_first_and_listed_per_bench(self):
         out = Path(upgrade.report_dir(str(self.root / "state"), "/benches/b", "version-16", "mine"))
@@ -162,3 +166,50 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(run("echo review").returncode, 0)
             self.assertEqual(Path(out).read_text(), "review\n")
 
+
+    def test_each_hop_runs_its_own_rules_and_v16_checks_only_when_v16_is_crossed(self):
+        app = self.root / "mine"
+        (app / "mine").mkdir(parents=True)
+        (app / "mine" / "hooks.py").write_text(
+            'jenv = {"methods": ["x:mine.api.x"]}\nhas_permission = {"ToDo": "mine.api.perm"}\n')
+        (app / "mine" / "__init__.py").write_text("")
+        (app / "mine" / "api.py").write_text("import frappe\n\ndef perm(doc, user=None):\n    if doc.owner == user:\n"
+                                             "        return True\n\ndef first():\n    return frappe.compare(1, '=', 1)\n")
+
+        def ids(rules):
+            out = self.root / rules.replace(",", "_")
+            subprocess.run(["python3", upgrade.SCANNER, "--app", str(app), "--rules", rules, "--out", str(out)],
+                           check=True, capture_output=True)
+            return {f["id"] for f in json.loads((out / "findings.json").read_text())}
+
+        v14 = ids("v13-v14")
+        self.assertIn("V14-JENV", v14)
+        self.assertFalse({"V15-COMPARE", "PERM-HOOK-RETURN"} & v14)
+        jump = ids(upgrade.rules_for("version-13", "version-16"))
+        self.assertTrue({"V14-JENV", "V15-COMPARE", "PERM-HOOK-RETURN"} <= jump)
+
+    def test_v16_rules_follow_the_migration_guide(self):
+        app = self.root / "pf"
+        pf = app / "pf" / "pf" / "print_format" / "old"
+        pf.mkdir(parents=True)
+        (app / "pf" / "__init__.py").write_text("")
+        (app / "pf" / "hooks.py").write_text('app_name = "pf"\n')
+        (pf / "old.json").write_text(json.dumps({"doctype": "Print Format", "name": "Old", "custom_format": 0,
+                                                 "format_data": json.dumps([{"fieldname": "print_heading_template"}])}))
+        (app / "package.json").write_text('{"engines": {"node": ">=18.0.0"}}\n')
+        (app / "frontend").mkdir()
+        (app / "frontend" / "package.json").write_text('{"engines": {"node": "^18"}}\n')
+        (app / "pf" / "api.py").write_text(
+            "import frappe\n\ndef f(x):\n    return frappe.get_list('Loyalty Program', filters={\"ifnull(to_date, '2500-01-01')\": ['>=', x]})\n")
+
+        def found(rules):
+            out = self.root / f"pf-{rules}"
+            subprocess.run(["python3", upgrade.SCANNER, "--app", str(app), "--rules", rules, "--out", str(out)],
+                           check=True, capture_output=True)
+            return [(f["id"], Path(f["file"]).parent.name) for f in json.loads((out / "findings.json").read_text())]
+
+        v16 = found("v15-v16")
+        self.assertIn(("PF-CLASSIC", "old"), v16)
+        self.assertIn(("QB-FILTER-FN", "pf"), v16)
+        self.assertEqual([d for i, d in v16 if i == "PKG-NODE"], ["frontend"])  # >=18 admits Node 24; ^18 does not
+        self.assertNotIn("PF-CLASSIC", [i for i, _ in found("v14-v15")])

@@ -127,9 +127,12 @@ def core_apps(folder, app, rows, catalog):
 
 
 def rules_for(current, target):
+    """The scanner's rule packs for every major hop from `current` to `target`: version-14 -> version-16 is
+    "v14-v15,v15-v16". Hops without a pack are left out; "none" when no hop has one."""
     from . import upgrade_scan
-    key = f"v{deps._branch_major(current)}-v{deps._branch_major(target)}"
-    return key if key in upgrade_scan.RULE_PACKS else "none"
+    start, end = deps._branch_major(current), deps._branch_major(target)
+    hops = [f"v{m}-v{m + 1}" for m in range(start, end)] if start and end else []
+    return ",".join(h for h in hops if h in upgrade_scan.RULE_PACKS) or "none"
 
 
 def claude_prompt(app, title, sources, targets, out):

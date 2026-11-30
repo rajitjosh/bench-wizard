@@ -10,7 +10,9 @@ What it does
      what was removed, moved, or changed upstream.
   3. Diffs the schema of every standard DocType the app touches (fields removed,
      type changes, new mandatory fields, custom-field name collisions).
-  4. Runs the version-specific breaking-change rule pack (default: v15 -> v16).
+  4. Runs the version-specific breaking-change rule packs, one per major hop
+     (v13-v14, v14-v15, v15-v16; default v15-v16). A jump runs every hop it
+     crosses: --rules v14-v15,v15-v16 for v14 -> v16.
 
 Usage
   python3 frappe_upgrade_scan.py --app /path/to/custom_app_repo \
@@ -64,7 +66,7 @@ RULES_V15_V16 = [
          msg="Literal value selected as a field (\"'X' as doctype\").",
          fix='from pypika.terms import ValueWrapper; fields=[ValueWrapper("X").as_("doctype")]', ref=QB),
     dict(id="QB-FILTER-FN", sev="high", cat="Query builder", ext=(".py",),
-         rx=rf"""["']\s*{SQL_FN}\s*\(\s*`?\w+`?\s*,[^"']*\)\s*["']\s*[:,]""",
+         rx=rf"""'\s*{SQL_FN}\s*\(\s*`?\w+`?\s*,[^']*\)\s*'\s*[:,]|"\s*{SQL_FN}\s*\(\s*`?\w+`?\s*,[^"]*\)\s*"\s*[:,]""",
          msg="SQL function used as a filter key/field (e.g. 'ifnull(x, 0)').",
          fix='filters=[[IfNull(Field("x"), 0), "=", 0]] using frappe.query_builder.Field / functions.IfNull.', ref=QB),
     dict(id="QB-ORDERBY", sev="medium", cat="Query builder", ext=(".py",),
@@ -150,7 +152,7 @@ RULES_V15_V16 = [
 
     # ---- Translations -------------------------------------------------------------------
     dict(id="TRANS-REMOVED", sev="high", cat="Translations", ext=(".py",),
-         rx=r"""(frappe\.get_lang_dict|translate\.get_dict\b|get_lang_js|get_dict_from_hooks)""",
+         rx=r"""(frappe\.get_lang_dict|translate\.get_dict\b|get_lang_js|get_dict_from_hooks|meta\.__messages)""",
          msg="Removed translation APIs.", fix="Use _() and app translation files.", ref="https://github.com/frappe/frappe/pull/22962"),
     dict(id="TRANS-HOOK", sev="high", cat="Translations", ext=(".py",), path=r"hooks\.py$",
          rx=r"""get_translated_dict""",
@@ -177,7 +179,7 @@ RULES_V15_V16 = [
          rx=r"""flags\.in_test""", skip=r"toggle_test_mode",
          msg="frappe.flags.in_test is deprecated.", fix="Read frappe.in_test; set via frappe.tests.utils.toggle_test_mode.", ref=FW),
     dict(id="TEST-CASE", sev="low", cat="Tests", ext=(".py",),
-         rx=r"""FrappeTestCase|frappe\.tests\.utils import""",
+         rx=r"""FrappeTestCase|frappe\.tests\.utils import""", skip=r"""toggle_test_mode""",
          msg="FrappeTestCase deprecated (removed in v17).",
          fix="from frappe.tests import IntegrationTestCase, UnitTestCase", ref=FW),
     dict(id="TEST-DEPS", sev="low", cat="Tests", ext=(".py",),
@@ -196,6 +198,19 @@ RULES_V15_V16 = [
          rx=r"""bench\s+version(?!\s+-f)""",
          msg="bench version default output changed to 'plain' (adds branch + commit).", fix="Use bench version -f legacy in scripts.", ref=FW),
 
+    dict(id="JS-IIFE", sev="low", cat="Routes & UI", ext=(".js",), path=r"/(report|page|dashboard_chart_source)/[^/]+/[^/]+\.js$",
+         rx=r"""^(var|let|const|function)\s+\w+""",
+         msg="Report / Page / Dashboard Chart JS now runs inside a function, so this top-level name is no longer a global.",
+         fix="Fine if only this file uses it; otherwise set window.<name> explicitly.", ref="https://github.com/frappe/frappe/pull/33973"),
+    dict(id="PF-CLASSIC-CREATE", sev="high", cat="Print formats", ext=(".py", ".js"),
+         rx=r"""create_custom_format\([^)]*beta\s*[=:]\s*(False|0|false)""",
+         msg="create_custom_format(..., beta=False) now throws: the classic builder can no longer create formats.",
+         fix="Create the format in the Print Format Editor (beta=True, the default).", ref=FW),
+    dict(id="PF-CLASSIC-CSS", sev="low", cat="Print formats", ext=(".css", ".scss", ".less", ".html", ".json"),
+         rx=r"""\.(section-break|data-field)\b""",
+         msg="CSS for the classic print layout; converted formats use .print-format-doc, .section, .field .label / .field .value.",
+         fix="Rewrite the selectors once the format is converted.", ref=FW),
+
     # ---- Python 3.14 / Node 24 runtime ---------------------------------------------------
     dict(id="PY-REMOVED-STDLIB", sev="high", cat="Runtime (Python 3.14)", ext=(".py",),
          rx=r"""^\s*(import|from)\s+(distutils|imp|asynchat|asyncore|smtpd|cgi|cgitb|crypt|telnetlib|nntplib|pipes|uu|xdrlib|audioop|chunk|imghdr|mailcap|msilib|nis|ossaudiodev|sndhdr|spwd|sunau|lib2to3)\b""",
@@ -208,13 +223,14 @@ RULES_V15_V16 = [
          msg="App pins frappe/erpnext below 16 - bench will refuse or the app will be mis-resolved.",
          fix='[tool.bench.frappe-dependencies] frappe = ">=16.0.0,<17.0.0"', ref="https://immanuelraj.dev/frappe-v15-to-v16-beta-migration-guide/"),
     dict(id="PKG-PY-PIN", sev="medium", cat="Packaging", ext=(".toml",),
-         rx=r"""requires-python\s*=\s*["'][^"']*(<\s*3\.1[0-3]|~=\s*3\.1[0-3]|==\s*3\.)""",
+         rx=r"""requires-python\s*=\s*["'][^"']*(<\s*3\.([0-9]|1[0-4])\b|<=\s*3\.([0-9]|1[0-3])\b|~=\s*3\.([0-9]|1[0-3])\.\d|==\s*3\.([0-9]|1[0-3])\b)""",
          msg="requires-python excludes 3.14.", fix='requires-python = ">=3.14"', ref=FW),
     dict(id="PKG-VUE2", sev="high", cat="Runtime (Node 24)", ext=(".json",), path=r"package\.json$",
          rx=r""""vue"\s*:\s*"[\^~]?2\.""",
-         msg="Vue 2 frontend - v16 desk ships Vue 3.", fix="Migrate components to Vue 3 / frappe-ui.", ref=FW),
+         msg="Vue 2 frontend - the desk ships Vue 3 since v15 (vuex 4, vue-router 4, vuedraggable 4).",
+         fix="Migrate components to Vue 3 / frappe-ui.", ref="https://github.com/frappe/frappe/pull/18247"),
     dict(id="PKG-NODE", sev="medium", cat="Runtime (Node 24)", ext=(".json",), path=r"package\.json$",
-         rx=r""""node"\s*:\s*"[^"]*(<\s*2[0-3]|\b1\d\.|\b2[0-3]\.)""",
+         rx=r""""node"\s*:\s*"(?:[^"]*(?:<\s*(?:1\d|2[0-4])\b|<=\s*(?:1\d|2[0-3])\b|[\^~]\s*(?:1\d|2[0-3])\b)|\s*=?\s*v?(?:1\d|2[0-3])(?:\.[\dx*]+)*\s*")""",
          msg="engines.node excludes Node 24.", fix='"node": ">=24"', ref=FW),
 
     # ---- ERPNext v16 -----------------------------------------------------------------------
@@ -231,12 +247,229 @@ RULES_V15_V16 = [
          rx=r"""bank_account\.make_bank_account|pricing_rule\.make_pricing_rule|erpnext\.utils\.make_pricing_rule""",
          msg="Whitelisted helper removed.", fix="Use frappe.new_doc('Bank Account'/'Pricing Rule') and set fields.", ref=EN),
     dict(id="EN-TIMESHEET", sev="medium", cat="ERPNext", ext=(".py", ".js"),
-         rx=r"""timesheets|add_timesheet_data""",
+         rx=r"""\.timesheets\b|["']timesheets["']|add_timesheet_data""",
          msg="Sales Invoices created via API no longer auto-pull unbilled timesheets.",
          fix="Call Sales Invoice method add_timesheet_data explicitly if relied upon.", ref=EN),
 ]
 
-RULE_PACKS = {"v15-v16": RULES_V15_V16}
+# ---- v13 -> v14 and v14 -> v15: from the Frappe and ERPNext wiki migration guides -----------------------------
+FW14 = "https://github.com/frappe/frappe/wiki/Migrating-to-Version-14"
+EN14 = "https://github.com/frappe/erpnext/wiki/Migration-Guide-to-ERPNext-version-14"
+FW15 = "https://github.com/frappe/frappe/wiki/Migrating-to-version-15"
+EN15 = "https://github.com/frappe/erpnext/wiki/Migration-Guide-to-ERPNext-version-15"
+JS = (".js", ".ts", ".vue", ".html")
+
+RULES_V13_V14 = [
+    # ---- Hooks & assets --------------------------------------------------------------------
+    dict(id="V14-JENV", sev="high", cat="Hooks", ext=(".py",), path=r"hooks\.py$", rx=r"""^\s*jenv\s*=""",
+         msg="The jenv hook is renamed to jinja, and its entries are plain method paths (no 'name:' prefix).",
+         fix='jinja = {"methods": ["app.jinja.get_fullname"], "filters": ["app.jinja.format_currency"]}', ref=FW14),
+    dict(id="V14-BUILD-JSON", sev="high", cat="Assets", ext=(".json",), path=r"(^|/)build\.json$",
+         rx=r"""^\s*"[^"]+\.(js|css)"\s*:""",
+         msg="build.json is ignored by the v14 esbuild build system; this bundle will not be built.",
+         fix="Create public/js/<name>.bundle.js (or .bundle.less/.scss) importing these files, then delete build.json.", ref=FW14),
+    dict(id="V14-ASSET-PATH", sev="high", cat="Assets", ext=(".py", *JS),
+         rx=r"""(?<![\w@.])/assets/(js|css)/[\w.-]+\.(js|css)""",  # not a bundler alias such as @/assets/css
+         msg="Built-asset path from the old build system; v14 bundles are referenced by bundle name.",
+         fix="app_include_js = ['my_app.bundle.js']; in templates {{ include_script('my_app.bundle.js') }}; frappe.require('x.bundle.js').", ref=FW14),
+    dict(id="V14-FONT-AWESOME", sev="low", cat="Assets", ext=(".py", *JS, ".css", ".scss", ".less"),
+         rx=r"""css/font-awesome\.css|glyphicon""",
+         msg="Glyphicons are removed and font-awesome moved.", fix="/assets/frappe/css/fonts/fontawesome/font-awesome.min.css", ref=FW14),
+    dict(id="V14-REMOVED-JS", sev="medium", cat="Dependencies", ext=JS,
+         rx=r"""fluxify|jquery\.hotkeys|prettyDate|bootstrap_theme|fuse\.js|hyper\.js|\bFuse\(""",
+         msg="JS library removed from Frappe in v14.", fix="Add it to the app's own package.json, or drop it.", ref=FW14),
+    dict(id="V14-REMOVED-PY", sev="medium", cat="Dependencies", ext=(".py",),
+         rx=r"""^\s*(import|from)\s+(html2text|md5|paytmchecksum|razorpay|stripe|braintree)\b""",
+         msg="Python package no longer installed by Frappe v14.", fix="Declare it in the app's own dependencies.", ref=FW14),
+    dict(id="V14-PAYMENTS", sev="high", cat="Removed modules", ext=(".py", ".js", ".json"),
+         rx=r"""frappe\.integrations\.doctype\.(braintree|stripe|paypal|paytm|razorpay)_settings|create_payment_gateway|["']Payment Gateway["']""",
+         msg="Payment gateways (and the Payment Gateway DocType) moved from Frappe to the payments app.",
+         fix="bench get-app payments; install it on the site and add 'payments' to required_apps; import from payments.*", ref=FW14),
+    dict(id="V14-DATA-MIGRATION", sev="high", cat="Removed modules", ext=(".py", ".js", ".json"),
+         rx=r"""Data Migration (Plan|Connector|Run|Mapping)|data_migration_(plan|connector|run|mapping)""",
+         msg="The Data Migration Tool is removed in v14.", fix="Write the sync code yourself, or vendor the old module into an app.", ref=FW14),
+
+    # ---- Python API ------------------------------------------------------------------------
+    dict(id="V14-WEBSITE-RENDER", sev="high", cat="Moved modules", ext=(".py",),
+         rx=r"""frappe\.website\.render\b""",
+         msg="frappe.website.render is gone after the website routing refactor.",
+         fix="render() -> frappe.website.serve.get_response(); clear_cache -> frappe.website.utils.clear_cache", ref=FW14),
+    dict(id="V14-DB-EXISTS", sev="medium", cat="Database API", ext=(".py",),
+         rx=r"""db\.exists\(\s*\{""",
+         msg="frappe.db.exists(dict) now returns one name or None, not a list of documents.",
+         fix="Use frappe.get_all(...) if more than one match matters.", ref=FW14),
+    dict(id="V14-CACHED-VALUE", sev="info", cat="Database API", ext=(".py",),
+         rx=r"""get_cached_value\(""",
+         msg="frappe.get_cached_value now returns None for a missing document instead of raising DoesNotExistError.",
+         fix="Check for None where code relied on the exception.", ref=FW14),
+    dict(id="V14-DOC-GET", sev="medium", cat="Document API", ext=(".py",),
+         rx=r"""\b(doc|self)\.get\(\s*\)""",
+         msg="doc.get() needs a key now; it no longer returns the document's __dict__.", fix="doc.as_dict()", ref=FW14),
+    dict(id="V14-LOG-ERROR", sev="medium", cat="Python API", ext=(".py",),
+         rx=r"""log_error\(\s*(f?["'][^"']*["']|[\w.]+)\s*,\s*title\s*=""",
+         msg="frappe.log_error's signature is now (title, message): a positional first argument is read as the title.",
+         fix='frappe.log_error(title="...", message=...)', ref=FW14),
+    dict(id="V14-VIRTUAL", sev="medium", cat="Document API", ext=(".json",),
+         rx=r"""^ "is_virtual"\s*:\s*1""",  # top-level key only (one-space indent); virtual fields are indented deeper
+         msg="Virtual DocType interface changed: get_list, get_count and get_stats are static methods now.",
+         fix="See https://frappeframework.com/docs/v14/user/en/basics/doctypes/virtual-doctype", ref=FW14),
+    dict(id="V14-RATING", sev="low", cat="Fields", ext=(".json",),
+         rx=r""""fieldtype"\s*:\s*"Rating\"""",
+         msg="Rating fields store 0-1 now (5 stars = 1.0), not 0-5.", fix="Rescale any arithmetic on the value.", ref=FW14),
+    dict(id="V14-PLYR", sev="medium", cat="Routes & UI", ext=JS,
+         rx=r"""frappe\.Plyr""",
+         msg="The video player is loaded on demand.", fix="frappe.utils.load_video_player().then(() => new frappe.Plyr(...))", ref=FW14),
+    dict(id="V14-FRAPPE-PIN", sev="high", cat="Packaging", ext=(".toml", ".py", ".cfg", ".txt"),
+         rx=r"""frappe[^\n]*<\s*14|frappe[^\n]*~=\s*13|erpnext[^\n]*<\s*14""",
+         msg="App pins frappe/erpnext below 14.", fix='[tool.bench.frappe-dependencies] frappe = ">=14.0.0,<15.0.0"', ref=FW14),
+
+    # ---- ERPNext v14 -----------------------------------------------------------------------
+    dict(id="EN14-HRMS", sev="high", cat="Removed modules", ext=(".py", ".js", ".json"),
+         rx=r"""erpnext\.(hr|payroll)\b|["'](Salary (Slip|Structure|Component|Structure Assignment)|Payroll Entry|Leave (Application|Allocation|Type)|Expense Claim|Employee Advance|Attendance|Shift (Type|Assignment)|Job (Opening|Applicant|Offer)|Appraisal|Employee Checkin)["']""",
+         msg="HR and Payroll moved from ERPNext to the hrms app in v14.",
+         fix="bench get-app hrms --branch version-14; add 'hrms' to required_apps; erpnext.hr / erpnext.payroll imports become hrms.hr / hrms.payroll.", ref=EN14),
+    dict(id="EN14-MOVED", sev="high", cat="Removed modules", ext=(".py", ".js", ".json"),
+         rx=r"""erpnext\.(healthcare|hotels|non_profit|education|agriculture|regional\.india|regional\.germany|erpnext_integrations\.doctype\.(shopify|amazon_mws|woocommerce)\w*)\b""",
+         msg="Module moved out of ERPNext in v14 (health, hospitality, non_profit, education, agriculture, india_compliance, erpnext_germany, ecommerce_integrations).",
+         fix="Install the app that now holds it, add it to required_apps and change the import path.", ref=EN14),
+    dict(id="EN14-NAMING-SERIES", sev="high", cat="ERPNext", ext=(".py", ".js", ".json"),
+         rx=r"""erpnext\.setup\.doctype\.naming_series|["']Naming Series["']""", skip=r""""label"\s*:""",
+         msg="ERPNext's Naming Series tool is replaced by Frappe's Document Naming Settings.",
+         fix="Use frappe.core.doctype.document_naming_settings / 'Document Naming Settings'.", ref=EN14),
+    dict(id="EN14-CRM-FIELDS", sev="medium", cat="ERPNext", ext=(".py", ".js", ".json", ".html"),
+         rx=r"""\b(contact_date|next_contact_date|next_contact_by|contact_by|converted_by)\b""",
+         msg="Lead/Opportunity fields removed or renamed (next contact fields -> Events, converted_by -> opportunity_owner, designation -> job_title).",
+         fix="Read the follow-up from Event, use opportunity_owner / job_title.", ref=EN14),
+    dict(id="EN14-SUBCONTRACT", sev="medium", cat="ERPNext", ext=(".py", ".js"),
+         rx=r"""make_rm_stock_entry|\bsupplied_items\b|is_subcontracted""",
+         msg="Subcontracting moved to Subcontracting Order / Subcontracting Receipt; the Purchase Order flow is kept only for old open orders.",
+         fix="Port the customisation to Subcontracting Order and Subcontracting Receipt.", ref=EN14),
+    dict(id="EN14-DIST-COST-CENTER", sev="medium", cat="ERPNext", ext=(".py", ".js", ".json"),
+         rx=r"""distributed_cost_center|enable_distributed_cost_center""",
+         msg="Distributed Cost Center is replaced by Cost Center Allocation, which posts split GL Entries.",
+         fix="Read 'Cost Center Allocation' instead.", ref=EN14),
+    dict(id="EN14-AGAINST-VOUCHER", sev="low", cat="ERPNext", ext=(".py",),
+         rx=r"""\bagainst_voucher(_type)?\b""",
+         msg="Invoice-payment links now live in Payment Ledger Entry; the GL Entry against_voucher fields are kept for now but slated for removal.",
+         fix="Query 'Payment Ledger Entry' for outstanding/allocation reports.", ref=EN14),
+]
+
+_V16 = {r["id"]: r for r in RULES_V15_V16}
+RULES_V14_V15 = [
+    # ---- Removed modules & dependencies -----------------------------------------------------
+    dict(id="V15-EVENT-STREAMING", sev="high", cat="Removed modules", ext=(".py", ".js", ".json"),
+         rx=r"""frappe\.event_streaming|Event (Producer|Consumer|Update Log|Sync Log)""",
+         msg="Event Streaming moved out of Frappe into the event_streaming app.", fix="Install event_streaming and add it to required_apps.", ref=FW15),
+    dict(id="V15-ERROR-SNAPSHOT", sev="high", cat="Removed modules", ext=(".py", ".js", ".json"),
+         rx=r"""Error Snapshot|error_snapshot""",
+         msg="The Error Snapshot DocType is removed.", fix="Use Error Log.", ref=FW15),
+    dict(id="V15-DROPPED-PY", sev="medium", cat="Dependencies", ext=(".py",),
+         rx=r"""^\s*(import|from)\s+(googlemaps|urllib3|gitdb|pyasn1|png|google_auth_httplib2|schedule|Crypto)\b""",
+         msg="Python package no longer installed by Frappe v15.", fix="Declare it in the app's own dependencies.", ref=FW15),
+    _V16["PKG-VUE2"],
+    dict(id="V15-NODE", sev="medium", cat="Runtime (Node 18)", ext=(".json",), path=r"package\.json$",
+         rx=r""""node"\s*:\s*"(?:[^"]*(?:<\s*1[0-8]\b|<=\s*1[0-7]\b|[\^~]\s*1[0-7]\b)|\s*=?\s*v?1[0-7](?:\.[\dx*]+)*\s*")""",
+         msg="engines.node excludes Node 18, the v15 minimum.", fix='"node": ">=18"', ref=FW15),
+    dict(id="V15-PY", sev="medium", cat="Packaging", ext=(".toml",),
+         rx=r"""requires-python\s*=\s*["'][^"']*(<\s*3\.([0-9]|1[01])\b|<=\s*3\.([0-9]|10)\b|~=\s*3\.([0-9]|10)\.\d|==\s*3\.([0-9]|10)\b)""",
+         msg="requires-python excludes 3.11, which v15 now requires.", fix='requires-python = ">=3.11"', ref=FW15),
+    dict(id="V15-FRAPPE-PIN", sev="high", cat="Packaging", ext=(".toml", ".py", ".cfg", ".txt"),
+         rx=r"""frappe[^\n]*<\s*15|frappe[^\n]*~=\s*14|erpnext[^\n]*<\s*15""",
+         msg="App pins frappe/erpnext below 15.", fix='[tool.bench.frappe-dependencies] frappe = ">=15.0.0,<16.0.0"', ref=FW15),
+    dict(id="V15-SETUP-PY", sev="low", cat="Packaging", ext=(".py",), path=r"(^|/)setup\.py$", rx=r"""\bsetup\(""",
+         msg="Frappe builds with pyproject.toml only from v15; apps still on setup.py need an up-to-date bench.",
+         fix="Move the metadata to pyproject.toml (flit_core) and drop setup.py / requirements.txt.", ref=FW15),
+
+    # ---- Database & Python API ---------------------------------------------------------------
+    _V16["DB-SETVALUE-SINGLE"],
+    _V16["DB-SETVALUE-SINGLE2"],
+    dict(id="V15-DB-REMOVED", sev="high", cat="Database API", ext=(".py",),
+         rx=r"""frappe\.db\.(set|touch|clear_table|update|set_temp|get_temp)\(""",
+         msg="frappe.db method removed in v15.", fix="db.set -> doc.db_set; db.clear_table -> db.truncate; db.update -> db.set_value.", ref=FW15),
+    dict(id="V15-DB-SQL-ARGS", sev="medium", cat="Database API", ext=(".py",),
+         rx=r"""\b(as_utf8|formatted)\s*=|set_value\([^)]*for_update\s*=""",
+         msg="Removed argument: db.sql(as_utf8=, formatted=) or db.set_value(for_update=).", fix="Drop the argument.", ref=FW15),
+    dict(id="V15-TXN-HOOKS", sev="high", cat="Transactions", ext=(".py",),
+         rx=r"""rollback_observers|add_before_commit""",
+         msg="frappe.local.rollback_observers and db.add_before_commit are removed.",
+         fix="Use frappe.db.before_commit.add / after_commit.add / after_rollback.add.", ref=FW15),
+    dict(id="V15-COMPARE", sev="high", cat="Python API", ext=(".py",), rx=r"""frappe\.compare\(""",
+         msg="frappe.compare is removed.", fix="from frappe.utils import compare", ref=FW15),
+    dict(id="V15-TIMEZONE", sev="high", cat="Python API", ext=(".py",),
+         rx=r"""convert_utc_to_user_timezone|\bget_time_zone\(""",
+         msg="Timezone utils renamed.", fix="convert_utc_to_system_timezone / get_system_timezone", ref="https://github.com/frappe/frappe/pull/20255"),
+    dict(id="V15-JOB-NAME", sev="medium", cat="Background jobs", ext=(".py",),
+         rx=r"""\bjob_name=(?!=)|background_jobs\.get_info\b""",
+         msg="Deduplicating jobs by job_name is replaced by RQ job_id.",
+         fix="enqueue(..., job_id=key) guarded by frappe.utils.background_jobs.is_job_enqueued(key).", ref=FW15),
+    dict(id="V15-NEW-DOC", sev="medium", cat="Document API", ext=(".py",),
+         rx=r"""frappe\.new_doc\(\s*[^,()=]+,\s*[\w.]+\s*[,)]""",
+         msg="frappe.new_doc takes field values as kwargs now; parent_doc, parentfield and as_dict must be passed by keyword.",
+         fix="frappe.new_doc(dt, parent_doc=..., parentfield=...)", ref=FW15),
+    dict(id="V15-DATE-UTILS", sev="low", cat="Python API", ext=(".py",),
+         rx=r"""get_year_ending\(|get_timespan_date_range\(""",
+         msg="Now returns datetime.date (or tuples of them), not strings.", fix="Don't treat the result as a string.", ref=FW15),
+    dict(id="V15-FROM-TO-DATES", sev="low", cat="Document API", ext=(".py",), rx=r"""validate_from_to_dates\(""",
+         msg="validate_from_to_dates no longer compares with today when one date is empty.", fix="Validate the empty case yourself if needed.", ref=FW15),
+    dict(id="V15-INSTALLED-APPS", sev="medium", cat="Python API", ext=(".py",), rx=r"""get_installed_apps\(\s*[^)\s]""",
+         msg="frappe.get_installed_apps takes no arguments now (sort, frappe_last removed).", fix="frappe.get_installed_apps()", ref=FW15),
+    dict(id="V15-EVENT-CANCELLED", sev="medium", cat="Python API", ext=(".py", ".js"),
+         rx=r"""event_type["']?\s*[:=,]\s*["']Cancelled""",
+         msg="Event 'Cancelled' moved from event_type to status.", fix='{"status": "Cancelled"}', ref=FW15),
+    dict(id="V15-OVERRIDE-WL", sev="low", cat="Hooks", ext=(".py",), path=r"hooks\.py$", rx=r"""^\s*override_whitelisted_methods\s*=""",
+         msg="When several apps override the same whitelisted method, the last one now wins (v14: the first).",
+         fix="Check no other installed app overrides the same methods.", ref="https://github.com/frappe/frappe/pull/22532"),
+    dict(id="V15-REDIS-SOCKETIO", sev="low", cat="Tooling", ext=(".py", ".js", ".json"), rx=r"""redis_socketio""",
+         msg="redis_socketio is merged into redis_queue.", fix="Use redis_queue.", ref=FW15),
+    dict(id="V15-CURRENTSITE", sev="medium", cat="Tooling", ext=(".py", ".sh", ".yml", ".yaml"), rx=r"""currentsite\.txt""",
+         msg="currentsite.txt no longer sets the default site.", fix="bench use <site> or FRAPPE_SITE=<site>.", ref=FW15),
+    dict(id="V15-SERVER-SCRIPT", sev="medium", cat="Security", ext=(".py", ".json"), rx=r"""["']Server Script["']""",
+         msg="Server Scripts (and Python script reports / web page context scripts) are disabled by default in v15.",
+         fix="bench set-config -g server_script_enabled 1, or move the logic into the app.", ref=FW15),
+
+    # ---- Client side -------------------------------------------------------------------------
+    dict(id="V15-WINDOW-GLOBALS", sev="medium", cat="Routes & UI", ext=(".js", ".ts", ".vue"),
+         rx=r"""(?<![\w.$])(get_today|show_alert)\(|(?<![\w.$'"])(user_fullname|user_email|user_defaults|sys_defaults)\b(?!\s*:)|(?<![\w.])validated\s*=[^=]|query_report_filters_by_name""",
+         skip=r"""^\s*(//|/?\*)""",
+         msg="window globals removed in v15.",
+         fix="frappe.datetime.get_today, frappe.show_alert, frappe.validated, frappe.session.user_fullname, frappe.user_defaults, frappe.sys_defaults, frappe.query_report.get_filter_value", ref=FW15),
+    dict(id="V15-SEARCH-LINK", sev="medium", cat="Routes & UI", ext=JS, rx=r"""search_link|search_widget""",
+         msg="search_link / search_widget return results in r.message now, not r.results.", fix="resolve(r.message)", ref=FW15),
+    dict(id="V15-SOCKETIO", sev="low", cat="Routes & UI", ext=JS, rx=r"""(?<![\w.])io\(""",
+         msg="Custom socket.io clients must connect to the site namespace.", fix="io(`${url}/${frappe.local.site}`, {withCredentials: true})", ref=FW15),
+    dict(id="V15-LAZY-IMG", sev="low", cat="Routes & UI", ext=JS, rx=r"""website-image-lazy""",
+         msg="Frappe's lazy-image trick is gone.", fix='<img src="..." loading="lazy">', ref=FW15),
+    dict(id="V15-CUSTOM-SCRIPTS", sev="medium", cat="Fixtures", ext=(".js",), path=r"fixtures/custom_scripts/",
+         rx=r"""frappe\.ui\.form\.on\(""",
+         msg="Scripts in fixtures/custom_scripts are no longer imported.", fix="Ship them as Client Script fixtures.", ref=FW15),
+
+    # ---- ERPNext v15 -------------------------------------------------------------------------
+    dict(id="EN15-MOVED", sev="high", cat="Removed modules", ext=(".py", ".js", ".json"),
+         rx=r"""erpnext\.(loan_management|e_commerce|shopping_cart|regional\.(france|saudi_arabia)|social|erpnext_integrations\.doctype\.(woocommerce|taxjar|exotel)\w*)\b|["'](Loan( Application| Type| Repayment| Disbursement| Security)?|Website Item|Item Review|Wishlist|WooCommerce Settings|TaxJar Settings|Exotel Settings|Social Media Post)["']""",
+         msg="Module moved out of ERPNext in v15 (lending, webshop, payments, taxjar/exotel integrations, French/KSA localisation) or removed (Social Media, WooCommerce).",
+         fix="Install the app that now holds it and add it to required_apps.", ref=EN15),
+    dict(id="EN15-SERIAL-BATCH", sev="medium", cat="ERPNext", ext=(".py", ".js"),
+         rx=r"""get_serial_nos\(\s*[\w.]+\.serial_no\b|\.serial_no\b[^;\n]{0,80}\.split\(""",
+         msg="Reads the row's newline-separated serial_no list; transaction rows link a Serial and Batch Bundle now.",
+         fix="Read the bundle: get_serial_nos_from_bundle(row.serial_and_batch_bundle) / 'Serial and Batch Entry' rows.", ref=EN15),
+    dict(id="EN15-SERIAL-PRINT", sev="low", cat="ERPNext", ext=(".html", ".jinja"),
+         rx=r"""\.(serial_no|batch_no)\b""",
+         msg="Print format shows the row's serial_no / batch_no; with bundles these can be empty.",
+         fix="{{ get_serial_or_batch_nos(row.serial_and_batch_bundle) }}", ref=EN15),
+    dict(id="EN15-HIERARCHY", sev="medium", cat="ERPNext", ext=JS + (".py",), rx=r"""HierarchyChart|hierarchy_chart|html2canvas""",
+         msg="Hierarchy Chart and html2canvas moved to hrms.", fix="Install hrms, or bring the code into the app.", ref=EN15),
+    dict(id="EN15-CASHFLOW-MAPPER", sev="high", cat="ERPNext", ext=(".py", ".js", ".json"),
+         rx=r"""Cash Flow Mapp(er|ing)|cash_flow_mapp(er|ing)""",
+         msg="Cash Flow Mapper is removed.", fix="Use the standard Cash Flow report or build the mapping in the app.", ref=EN15),
+    dict(id="EN15-TDS-REPORT", sev="medium", cat="ERPNext", ext=(".py", ".js", ".json"),
+         rx=r"""TDS Payable Monthly|tds_payable_monthly""",
+         msg="The TDS Payable Monthly report is renamed Tax Withholding Details.", fix="Point to 'Tax Withholding Details'.", ref=EN15),
+    dict(id="EN15-DUNNING", sev="medium", cat="ERPNext", ext=(".py", ".js", ".html", ".jinja"),
+         rx=r"""[Dd]unning[^\n]*sales_invoice|sales_invoice[^\n]*[Dd]unning""",
+         msg="Dunning no longer links one Sales Invoice; it has a table of overdue payments.", fix="Read the overdue_payments rows.", ref=EN15),
+]
+
+RULE_PACKS = {"v13-v14": RULES_V13_V14, "v14-v15": RULES_V14_V15, "v15-v16": RULES_V15_V16}
 
 # --------------------------------------------------------------------------------------
 # Helpers
@@ -483,9 +716,10 @@ def class_dotted(ts: TreeSet, path: Path, cls_name: str):
 # --------------------------------------------------------------------------------------
 
 class Scanner:
-    def __init__(self, app_root: Path, src: TreeSet, tgt: TreeSet, rules):
+    def __init__(self, app_root: Path, src: TreeSet, tgt: TreeSet, rules, v16=True):
         self.root = app_root
         self.src, self.tgt, self.rules = src, tgt, rules
+        self.v16 = v16  # the structural checks below that only hold from v16 on (sort order, hook semantics)
         self.findings: list[dict] = []
         self.inventory: dict = {}
         hooks = [p for p in app_root.glob("*/hooks.py")] + [p for p in app_root.glob("hooks.py")]
@@ -656,13 +890,34 @@ class Scanner:
                         if f.suffix == ".py" and line.lstrip().startswith("#"):
                             continue
                         self.add(r["id"], r["sev"], r["cat"], r["msg"], f, i, r.get("fix", ""), r.get("ref", ""), line)
+        if self.v16:
+            self.check_v16_sort()
+            self.check_v16_print_formats()
+
+    def check_v16_print_formats(self):
+        for f in self.pkg_dir.glob("*/print_format/*/*.json"):
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            layout = d.get("format_data")
+            try:
+                layout = json.loads(layout) if isinstance(layout, str) else layout
+            except ValueError:
+                layout = None
+            # same test as frappe's classic_converter.is_classic_layout: a builder format whose layout is a list
+            if isinstance(layout, list) and not d.get("custom_format") and not d.get("print_format_builder_beta"):
+                self.add("PF-CLASSIC", "medium", "Print formats", f"Print Format '{d.get('name')}' uses the classic builder layout: still prints in v16, stops working in v17.",
+                         f, None, "Convert it in developer mode (convert button on the Print Format), then Save & Apply in the Print Format Editor so this JSON is updated.", FW)
+
+    def check_v16_sort(self):
         # DocType sort order (structural)
         for name, d in self.app_tree.doctypes.items():
             if d.get("sort_field", "modified") == "modified" and not d.get("istable") and not d.get("issingle"):
                 self.add("SORT-DOCTYPE", "low", "Default sort", f"DocType '{name}' sorts by 'modified'. v16 default is 'creation'; keeping 'modified' means both columns stay indexed.",
                          d["_path"], None, "Set sort_field to 'creation' unless business logic needs 'modified'.", FW)
         # Implicit ordering: get_all/get_list/get_value with limit 1 / [0] and no order_by
-        rx_first = re.compile(r"(get_all|get_list|db\.get_all|db\.get_list|get_value)\(")
+        rx_first = re.compile(r"(get_all|get_list|db\.get_all|db\.get_list|get_value|get_values|qb\.get_query)\(")
         for f in iter_files(self.pkg_dir, {".py"}):
             tree, src = parse(f)
             if not tree:
@@ -676,7 +931,7 @@ class Scanner:
                     if "order_by" in kws:
                         continue
                     single = any(k.arg in ("limit", "limit_page_length", "page_length") and isinstance(k.value, ast.Constant) and k.value.value == 1 for k in n.keywords)
-                    is_value_with_filters = fn.endswith("get_value") and len(n.args) > 1 and isinstance(n.args[1], (ast.Dict, ast.List))
+                    is_value_with_filters = fn.endswith(("get_value", "get_values")) and len(n.args) > 1 and isinstance(n.args[1], (ast.Dict, ast.List))
                     if single or is_value_with_filters:
                         self.add("SORT-IMPLICIT", "medium" if single else "low", "Default sort", "Picks 'first' row without order_by; implicit ordering changed from modified desc to creation desc.",
                                  f, n.lineno, "Add order_by='modified desc' (old behaviour) or the order you actually need.", FW, ast.get_source_segment(src, n) or "")
@@ -684,19 +939,20 @@ class Scanner:
     # ---------- checks: hooks semantics ----------
     def check_hooks(self):
         h = self.hooks
+        v16 = self.v16
         # commit inside doc_events handlers
         for dt, evs in expand(h.get("doc_events")):
             for ev, paths in (evs or {}).items():
                 for p in ([paths] if isinstance(paths, str) else paths or []):
                     r = self.app_func(p)
                     if r and isinstance(r[1], (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        if "frappe.db.commit" in (ast.unparse(r[1]) if hasattr(ast, "unparse") else ""):
+                        if v16 and "frappe.db.commit" in (ast.unparse(r[1]) if hasattr(ast, "unparse") else ""):
                             self.add("HOOK-COMMIT", "high", "Transactions", f"doc_events[{dt}][{ev}] -> {p} calls frappe.db.commit(); not supported from document hooks in v16.",
                                      r[0], r[1].lineno, "Remove the commit; move post-commit work to frappe.enqueue(..., enqueue_after_commit=True).", FW)
                     elif not r and p.startswith(self.app + "."):
                         self.add("HOOK-MISSING", "high", "Hooks", f"doc_events handler {p} not found in app.", self.hooks_path)
         # has_permission must return True explicitly
-        for dt, p in expand(h.get("has_permission")):
+        for dt, p in expand(h.get("has_permission") if v16 else None):
             r = self.app_func(p)
             if r and isinstance(r[1], ast.FunctionDef):
                 rets = [n for n in ast.walk(r[1]) if isinstance(n, ast.Return)]
@@ -717,15 +973,17 @@ class Scanner:
                         continue
                     f, cls = r
                     if key == "override_doctype_class" and isinstance(cls, ast.ClassDef):
-                        if not cls.bases:
+                        if not cls.bases and v16:
                             self.add("OVR-NO-BASE", "high", "Overrides", f"override_doctype_class['{dt}'] class {cls.name} has no base class. v16 requires it to extend the original controller.",
                                      f, cls.lineno, "class X(OriginalController): ... and call super() in overridden hooks.", "https://github.com/frappe/frappe/pull/26152")
-                        elif self.tgt:
+                        elif cls.bases and self.tgt:
                             std = self._std_controller(self.tgt_all, dt)
                             if std and not self._inherits(f, cls, std):
                                 self.add("OVR-NOT-SUBCLASS", "high", "Overrides", f"{cls.name} does not inherit from the v-target controller {std} for '{dt}'.",
                                          f, cls.lineno, f"Inherit from {std} (directly or via a subclass).", "https://github.com/frappe/frappe/pull/26152")
         # workspace / navigation
+        if not v16:
+            return
         if self.fixtures and any("workspace" in k for k in self.fixtures) or "Workspace" in json.dumps(h.get("fixtures", "")):
             self.add("NAV-WORKSPACE-FIXTURE", "high", "Routes & UI", "App exports Workspace fixtures. v16 regenerates standard workspaces; modifications to standard workspaces are lost.",
                      self.hooks_path, None, "Ship only app-owned workspaces; add Workspace Sidebar + Desktop Icon records.", FW)
@@ -1058,11 +1316,13 @@ def main():
     ap.add_argument("--app", required=True, help="custom app repo root (folder containing <app>/hooks.py)")
     ap.add_argument("--source", action="append", help="name=path of a SOURCE-version core repo (repeatable)")
     ap.add_argument("--target", action="append", help="name=path of a TARGET-version core repo (repeatable)")
-    ap.add_argument("--rules", default="v15-v16", help=f"rule pack: {', '.join(RULE_PACKS)} or 'none'")
+    ap.add_argument("--rules", default="v15-v16", help=f"comma-separated rule packs ({', '.join(RULE_PACKS)}) or 'none'")
     ap.add_argument("--out", default="upgrade_report")
     a = ap.parse_args()
-    rules = RULE_PACKS.get(a.rules, []) if a.rules != "none" else []
-    sc = Scanner(Path(a.app).resolve(), TreeSet(parse_pairs(a.source)), TreeSet(parse_pairs(a.target)), rules).run()
+    packs = [p for p in a.rules.split(",") if p in RULE_PACKS]
+    rules = [r for p in packs for r in RULE_PACKS[p]]
+    sc = Scanner(Path(a.app).resolve(), TreeSet(parse_pairs(a.source)), TreeSet(parse_pairs(a.target)), rules,
+                 v16="v15-v16" in packs).run()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "findings.json").write_text(json.dumps(sc.findings, indent=1, default=str))
