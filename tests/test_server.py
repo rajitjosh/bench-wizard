@@ -576,6 +576,29 @@ class ServerTest(unittest.TestCase):
         self.assertIn("Address already in use", data["error"])
         self.assertEqual(self.request("POST", "/api/bench/start", {"folder": str(self.tmp)})[0], 400)
 
+    def test_site_port_avoids_every_bench_port_and_start_checks_it(self):
+        from tests.test_projects import make_bench
+        folder = make_bench(self.tmp / "home" / "bench", sites=("a.localhost", "b.localhost"))
+        Path(folder, "Procfile").write_text("web: bench serve --port 8000\n")
+        other = make_bench(self.tmp / "home" / "other")
+        Path(other, "Procfile").write_text("web_x: bench --site a.localhost serve --port 8100\n")
+        status, data = self.request("POST", "/api/site/port", {"folder": folder, "site": "a.localhost", "on": True})
+        self.assertEqual((status, data["port"]), (200, 8101))
+        status, data = self.request("GET", "/api/bench/detail?folder=" + folder)
+        self.assertEqual(data["site_ports"], {"a.localhost": 8101})
+        self.app.start_bench = lambda f, env: None
+        self.app.port_free = lambda port: port != 8101
+        status, data = self.request("POST", "/api/bench/start", {"folder": folder})
+        self.assertEqual(status, 409)
+        self.assertIn("8101", data["error"])
+        status, data = self.request("POST", "/api/site/port", {"folder": folder, "site": "a.localhost"})
+        self.assertEqual((status, data["port"]), (200, None))
+        self.assertEqual(self.request("POST", "/api/site/port", {"folder": other, "site": "a.localhost", "on": True})[0], 200)
+        os.remove(Path(folder, "Procfile"))
+        status, data = self.request("POST", "/api/site/port", {"folder": folder, "site": "a.localhost", "on": True})
+        self.assertEqual(status, 400)
+        self.assertIn("no Procfile", data["error"])
+
     def test_stop_bench(self):
         from tests.test_projects import make_bench
         folder = make_bench(self.tmp / "home" / "bench")

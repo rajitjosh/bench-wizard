@@ -964,8 +964,12 @@ function viewBench() {
         <div class="grid2 end">${field('MariaDB root password', 'bp.drop.pw', { type: 'password', value: bp.drop.pw })}
         <div class="acts"><button class="btn sm danger" data-act="bp-drop-go" ${busy ? 'disabled' : ''}>Drop site</button><button class="btn sm" data-act="bp-drop-close">Cancel</button></div></div></td></tr>`;
     }
-    return `<tr><td class="mono">${esc(site)}</td><td>${apps}${unfinished}</td>
+    const own = d.site_ports[site];
+    const link = (host) => `<a class="mono" href="http://${esc(host)}:${own}" target="_blank" rel="noopener">${esc(host)}:${own}</a>`;
+    const ownPort = own ? `<div class="sub">Own port: ${link('localhost')}${d.lan_ip ? ` · ${link(d.lan_ip)}` : ''}</div>` : '';
+    return `<tr><td><span class="mono">${esc(site)}</span>${ownPort}</td><td>${apps}${unfinished}</td>
       <td class="acts"><button class="btn sm tonal" data-act="bp-login" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="${run === false ? 'Starts the bench, then opens the desk signed in as Administrator' : 'Open the desk signed in as Administrator'}">${icon('arrow_forward', 18)}Open as Administrator</button>
+        <button class="btn sm" data-act="bp-port" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="${own ? 'Serve this site on the bench port only' : 'Serve this site on a port of its own too, so other devices on your network can open it by IP address'}">${icon(own ? 'close' : 'add', 18)}${own ? 'Remove own port' : 'Own port'}</button>
         <button class="btn sm" data-act="bp-backup" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('storage', 18)}Back up</button>
         <button class="btn sm" data-act="bp-config" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('build', 18)}Config</button>
         <button class="btn sm danger" data-act="bp-drop" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('close', 18)}Drop</button></td></tr>${extra}`;
@@ -1114,6 +1118,18 @@ const BENCH_ACTIONS = {
     } catch (err) { if (tab) tab.close(); S.bp.note = ''; S.bp.msg = `${site}: ${err.message}`; }
     S.bp.busy = '';
     if (started) loadBenchPage(); else render();
+  },
+  'bp-port': async (site) => {
+    const on = !S.bp.d.site_ports[site];
+    S.bp.busy = 'port'; S.bp.msg = ''; render();
+    try {
+      const res = await api('POST', '/api/site/port', { folder: S.bp.folder, site, on });
+      S.bp.note = (on ? `${site} gets port ${res.port} of its own, next to the bench port. Live updates (progress bars, `
+        + 'notifications) only work at its site-name address. Other devices need this port open in the firewall.'
+        : `${site} is served on the bench port only.`)
+        + (S.bp.d.running ? ' Stop and start the bench to apply it.' : ' It applies when the bench starts.');
+    } catch (err) { S.bp.msg = err.message; }
+    loadBenchPage();
   },
   'bp-backup': (site) => benchRun({ op: 'backup', sites: site ? [site] : undefined }),
   'bp-migrate': () => benchRun({ migrate: true, sites: S.bp.d.sites, backup: S.bp.migBackup }),

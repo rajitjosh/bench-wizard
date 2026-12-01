@@ -457,7 +457,12 @@ class App:
         """The first port slot no bench uses now, nor a new bench another run is setting up."""
         benches = self._benches()
         taken = self._planned_ports(benches) + [(b["folder"], b["ports"]) for b in benches if b["folder"] != folder]
-        return projects.free_slot({port for _, ports in taken for port in ports.values()}, self.port_free)
+        return projects.free_slot({port for _, ports in taken for port in ports.values()} | self._site_ports(benches),
+                                  self.port_free)
+
+    @staticmethod
+    def _site_ports(benches):
+        return {port for b in benches for port in b["site_ports"].values()}
 
     def get_projects(self, query, body):
         benches = self._benches()
@@ -531,7 +536,7 @@ class App:
         folder = info["folder"]
         if folder in (projects.usage([folder]) or {}):
             raise ApiError(409, "this bench is running already")
-        busy = sorted(p for p in set(info["ports"].values()) if not self.port_free(p))
+        busy = sorted(p for p in set(info["ports"].values()) | set(info["site_ports"].values()) if not self.port_free(p))
         if busy:
             raise ApiError(409, f"{'port' if len(busy) == 1 else 'ports'} {', '.join(map(str, busy))} {'is' if len(busy) == 1 else 'are'} in use, most "
                                 "likely by another bench that is running. Stop that bench, or give this one ports "
@@ -543,6 +548,26 @@ class App:
         if failed is not None:
             raise ApiError(409, f"bench start stopped right away. Its last lines ({projects.START_LOG}):\n{failed}")
         return {"ok": True, "port": info["ports"]["webserver_port"], "log": os.path.join(folder, projects.START_LOG)}
+
+    def post_site_port(self, query, body):
+        """Give a site a web port of its own (`on`), so it opens by IP address too, or take it away.
+        Applies from the bench's next start."""
+        info, _ = self._light_bench(body.get("folder"))
+        site = self._site_of(info, body.get("site"))
+        port = None
+        if body.get("on"):
+            benches = self._benches()
+            used = {p for _, ports in self._planned_ports(benches) + [(b["folder"], b["ports"]) for b in benches]
+                    for p in ports.values()} | self._site_ports(benches)
+            port = projects.free_port(used, self.port_free)
+        try:
+            projects.set_site_port(info["folder"], site, port)
+        except FileNotFoundError:
+            raise ApiError(400, "this bench has no Procfile, so it is not run with bench start (a production bench "
+                                "is served by nginx); give the site a port in its nginx config instead")
+        except (OSError, ValueError) as exc:
+            raise ApiError(400, f"cannot change the Procfile: {exc}")
+        return {"ok": True, "port": port}
 
     def post_bench_stop(self, query, body):
         info, _ = self._light_bench(body.get("folder"))
@@ -576,7 +601,7 @@ class App:
                     running=None if used is None else folder in used, apps=sites_mod.apps(folder),
                     backups=sites_mod.backups(folder), logs=sites_mod.logs(folder),
                     reports=upgrade_mod.reports(self.state_root, folder),
-                    cloud=sorted(self._cloud()))
+                    cloud=sorted(self._cloud()), lan_ip=projects.lan_ip())
 
     def post_bench_updates(self, query, body):
         """Fetch each app's remote branch, so the page can say how many commits each is behind."""
@@ -1033,6 +1058,7 @@ class App:
         ("POST", "/api/ports/allocate"): post_ports_allocate,
         ("POST", "/api/bench/start"): post_bench_start,
         ("POST", "/api/bench/stop"): post_bench_stop,
+        ("POST", "/api/site/port"): post_site_port,
         ("GET", "/api/marketplace"): get_marketplace,
         ("POST", "/api/marketplace/app"): post_marketplace_app,
         ("GET", "/api/run"): get_run,

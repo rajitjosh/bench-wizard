@@ -145,6 +145,21 @@ class StartStopTest(unittest.TestCase):
         with mock.patch.object(projects.os.path, "isdir", lambda p: False if p == "/proc/self" else isdir(p)):
             self.test_start_then_stop()
 
+    def test_site_port_lines_in_procfile(self):
+        folder = make_bench(self.tmp / "b", sites=("a.localhost", "b.localhost"))
+        procfile = Path(folder) / "Procfile"
+        procfile.write_text("redis_cache: redis-server config/redis_cache.conf\nweb: bench serve --port 8000\n")
+        projects.set_site_port(folder, "a.localhost", 8100)
+        projects.set_site_port(folder, "b.localhost", 8101)
+        projects.set_site_port(folder, "a.localhost", 8102)  # moves, not doubles
+        self.assertEqual(projects.bench_info(folder)["site_ports"], {"a.localhost": 8102, "b.localhost": 8101})
+        projects.set_site_port(folder, "b.localhost", None)
+        self.assertEqual(procfile.read_text(), "redis_cache: redis-server config/redis_cache.conf\n"
+                         "web: bench serve --port 8000\nweb_a_localhost: bench --site a.localhost serve --port 8102\n")
+        with self.assertRaises(ValueError):
+            projects.set_site_port(folder, "x; rm -rf ~", 8103)
+        self.assertEqual(projects.free_port({8100, 8101}, lambda p: p != 8102), 8103)
+
 
 class PsListingTest(unittest.TestCase):
     """The ps and lsof output macOS gives: arguments space-separated, rss in KB, cwd from lsof -Fn."""

@@ -90,7 +90,49 @@ def bench_info(folder):
     except OSError:
         sites = []
     return {"folder": folder, "version": f"version-{match.group(1)}" if match else "", "sites": sites,
-            "ports": read_ports(folder)}
+            "ports": read_ports(folder), "site_ports": site_ports(folder)}
+
+
+# A Procfile line that serves one site on a port of its own: `bench --site` pins Frappe's dev server to that
+# site whatever host name the request carries, so it also opens by IP address from another device.
+SITE_WEB = re.compile(r"^[\w-]+:\s*bench --site (\S+) serve --port (\d+)\s*$", re.M)
+
+
+def site_ports(folder):
+    """{site: port} of the sites served on a port of their own, read from the bench's Procfile."""
+    try:
+        with open(os.path.join(folder, "Procfile")) as fh:
+            return {site: int(port) for site, port in SITE_WEB.findall(fh.read())}
+    except OSError:
+        return {}
+
+
+def set_site_port(folder, site, port):
+    """Serve `site` on `port` of its own from the next `bench start`; port None stops that.
+
+    Raises FileNotFoundError for a bench with no Procfile (a production bench, served by nginx).
+    """
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", site):  # it goes into a shell command line
+        raise ValueError(f"{site!r} is not a site name")
+    path = os.path.join(folder, "Procfile")
+    with open(path) as fh:
+        lines = [line for line in fh.read().splitlines()
+                 if not (m := SITE_WEB.match(line)) or m.group(1) != site]
+    if port:
+        lines.append(f"web_{re.sub(r'[^A-Za-z0-9]', '_', site)}: bench --site {site} serve --port {int(port)}")
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def lan_ip():
+    """This machine's address on the local network, for opening a site from another device; None if offline."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("10.255.255.255", 1))  # UDP connect only picks the outgoing interface; nothing is sent
+            ip = sock.getsockname()[0]
+        except OSError:
+            return None
+    return None if ip.startswith("127.") else ip
 
 
 def clashes(benches):
@@ -126,6 +168,11 @@ def free_slot(used, is_free=port_free):
         if not set(ports.values()) & used and all(is_free(p) for p in ports.values()):
             return ports
     raise RuntimeError("no free port slot below 1000")
+
+
+def free_port(used, is_free=port_free, start=8100):
+    """The first port from `start` that is not in `used` and nothing on this machine listens on."""
+    return next(p for p in range(start, 65536) if p not in used and is_free(p))
 
 
 def allocate(benches, is_free=port_free):

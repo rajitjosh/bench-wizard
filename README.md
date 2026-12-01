@@ -322,12 +322,34 @@ Each site shows the apps installed on it. On each site:
 | Button | What it does |
 |---|---|
 | **Open as Administrator** | Opens the site's desk in a new tab, already signed in, using Frappe's own login. A stopped bench is started first, since the sign-in is kept in its Redis and its web server serves the desk; the tab waits, up to a minute, until both answer. The site's name must open in a browser: names ending in `.localhost` always do; any other needs a line in `/etc/hosts`. |
+| **Own port** | Serves the site on a web port of its own as well, so it also opens by IP address from another device. See [below](#a-site-on-a-port-of-its-own). **Remove own port** undoes it. |
 | **Back up** | `bench --site … backup --with-files`. **Back up all** does every site, side by side. |
 | **Config** | Edits the site's `site_config.json`. Passwords and keys show as `********` and keep their value unless you type a new one; the file must stay valid JSON and keep its `db_name`. |
 | **Drop** | `bench drop-site`, after asking for the MariaDB root password. bench backs the site up first and moves its folder to `archived_sites`. |
 | **×** on an app | `bench --site … uninstall-app … --yes`, after you confirm. bench backs the site up first; the app stays in the bench. |
 
 **Migrate all**, with **Back up first**, migrates every site of the bench as described [above](#migrating-several-sites-at-once).
+
+#### A site on a port of its own
+
+All sites of a running bench are up at once on its one web port; the address's host name picks the site
+(`http://a.localhost:8000`, `http://b.localhost:8000`). An IP address names no site, so to open a site from a phone
+or another machine, give it a port of its own: **Own port** adds one line to the bench's `Procfile`,
+
+```
+web_b_localhost: bench --site b.localhost serve --port 8100
+```
+
+and `bench start` runs it next to the bench's own web server. `bench --site` pins Frappe's dev server to that site
+whatever the address, and it listens on every network interface. The port is the first one from 8100 that no bench
+or site uses and nothing listens on. The site's row then links to `localhost:8100` and `<this machine's IP>:8100`.
+It applies from the bench's next start, so **Stop** and **Start** a running bench.
+
+- Live updates (progress bars, realtime notifications) work only at the site's name: Frappe's Socket.IO tells the
+  site from the address, which here is `localhost` or an IP.
+- Other devices need the port open in the firewall, e.g. `sudo ufw allow 8100/tcp`.
+- Each own port is one more web server process, about 150 to 250 MB.
+- A production bench has no `Procfile` (nginx serves it); there, give the site a port in its nginx config.
 
 ### Apps
 
