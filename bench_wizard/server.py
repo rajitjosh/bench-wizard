@@ -298,12 +298,14 @@ class App:
         apps = [{"name": n, "title": n, "branch": "already in the bench", "repo": "", "added_for": None}
                 for n in local]
         apps += [{"name": n, "title": resolution.apps[n]["title"], "branch": resolution.apps[n]["branch"],
-                  "repo": resolution.apps[n]["repo"], "added_for": resolution.apps[n].get("added_for")}
+                  "repo": resolution.apps[n]["repo"], "added_for": resolution.apps[n].get("added_for"),
+                  "after": resolution.apps[n].get("after", [])}
                  for n in resolution.order]
         restore = answers.get("restore")
         return {"folder": answers["folder"], "site": answers["site"], "version": answers["version"],
                 "version_title": profile["title"], "python": profile["python"], "node": answers["node"],
-                "apps": apps, "existing": bool(answers.get("existing")), "ports": answers.get("ports"),
+                "apps": apps, "suggest": resolution.suggest, "existing": bool(answers.get("existing")),
+                "ports": answers.get("ports"),
                 "restore": {k: bool(restore.get(k)) for k in ("mute_emails", "pause_scheduler", "sanitize")}
                 if restore else None}
 

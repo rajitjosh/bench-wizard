@@ -102,7 +102,8 @@ flowchart LR
 ```
 
 Behind the Run step, a new bench is built in this order. Apps are installed in dependency order, worked out
-from each app's own `pyproject.toml` and `hooks.py`:
+from each app's own `pyproject.toml` and `hooks.py`, and from what each app customizes in the others
+([how](#how-the-install-order-is-worked-out)):
 
 ```mermaid
 flowchart TD
@@ -172,6 +173,33 @@ the environment, held in memory for the session only, and scrubbed from logs.
 The exact commands that will run (secrets shown as `••••`), the install order, and pre-flight checks: bench
 folder free, MariaDB login, disk space, `git ls-remote` for every app, Python, Bench CLI and Node.
 **Start setup** is disabled while any check fails.
+
+#### How the install order is worked out
+
+An app is installed after every app it **declares**: `[tool.bench.frappe-dependencies]` in its `pyproject.toml`,
+`required_apps` in its `hooks.py`, and its `requires` in the catalog. A missing declared app is added for you
+("added because … needs it").
+
+Custom apps often build on another app without declaring it, and then fail to install before it: their fixtures add
+Custom Fields to a DocType that does not exist yet, or their hooks override a class that cannot be imported. So the
+wizard also reads what each app **customizes**, from the clone it already makes (no app code runs):
+
+| Where | What is read | Points to |
+|---|---|---|
+| `hooks.py` | the DocTypes in `override_doctype_class`, `extend_doctype_class`, `doc_events`, `doctype_js`, `doctype_list_js`, `doctype_tree_js`, `permission_query_conditions`, `has_permission`, `override_doctype_dashboards`, `standard_queries` | the app that has that DocType |
+| `hooks.py` | every dotted path, e.g. `"erpnext.selling.x"` in `override_whitelisted_methods` | that app |
+| `fixtures/*.json` | the DocType each record customizes (`dt`, `doc_type`, `document_type`, `ref_doctype`, `reference_doctype`): Custom Fields, Property Setters, Client Scripts, Workflows, Print Formats… | the app that has that DocType |
+| `*.py` | `import` and `from … import` lines, for apps with up to 400 `.py` files | that app |
+
+A DocType belongs to the picked app that has its `doctype/<name>/` folder. Each such link puts the app after the
+other one, and Review says why, e.g. *Platform Commons App after ERPNext: it hooks into Company events*. What apps
+declare wins: a link that would contradict it is left out, with a notice. When an app imports, or names in
+`hooks.py`, a catalog app that is not picked, Review shows a note with **Add** *app*; nothing is added unless you
+click it.
+
+Limits: a DocType is only matched to apps in the list, so an app that customizes ERPNext's DocTypes but never
+imports `erpnext` gets no **Add ERPNext** note when ERPNext is not picked. An app already on a site that breaks when
+another app is installed under it cannot be fixed by ordering; the run screen [names that app](#5-run) instead.
 
 ### 5. Run
 

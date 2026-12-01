@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 import unittest
@@ -377,3 +378,75 @@ class GitCwdTest(unittest.TestCase):
                 self.assertEqual(deps._git(["ls-remote", f"file://{repo}"]).returncode, 0)
             finally:
                 os.chdir(old)
+
+
+class InferredOrderTest(unittest.TestCase):
+    """Apps that customize another app's DocTypes or use its code, without declaring it."""
+
+    def test_readers(self):
+        hooks = ('override_doctype_class = {"Sales Invoice": "acme.overrides.SI"}\n'
+                 'doc_events = {"*": {"on_update": "acme.x"}, "Customer": {"validate": "acme.y"}}\n'
+                 'override_whitelisted_methods = {"erpnext.selling.get_items": "acme.api.get_items"}\n')
+        self.assertCountEqual(deps.read_customizations(hooks), [
+            ("doctype", "Sales Invoice", "overrides the Sales Invoice class"),
+            ("doctype", "Customer", "hooks into Customer events"),
+            ("module", "acme", "names acme.overrides.SI in hooks.py"),
+            ("module", "acme", "names acme.x in hooks.py"),
+            ("module", "acme", "names acme.y in hooks.py"),
+            ("module", "erpnext", "names erpnext.selling.get_items in hooks.py"),
+            ("module", "acme", "names acme.api.get_items in hooks.py")])
+        fixture = json.dumps([{"doctype": "Custom Field", "dt": "Salary Slip"}, {"doctype": "Role", "role_name": "X"}])
+        self.assertEqual(deps.read_fixture_uses("acme/fixtures/custom_field.json", fixture),
+                         [("doctype", "Salary Slip", "adds Custom Field to Salary Slip (fixtures/custom_field.json)")])
+        self.assertEqual(deps.read_fixture_uses("x.json", "not json"), [])
+        self.assertEqual([t for _, t, _ in deps.read_imports("a.py", "import json\nfrom erpnext.x import y\n  import hrms\nfrom . import z\n")],
+                         ["json", "erpnext", "hrms"])
+
+    def test_inspect_reads_fixtures_imports_and_own_doctypes_from_a_blobless_clone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(tmp, "acme", {
+                "pyproject.toml": '[project]\nname = "acme"\n',
+                "acme/hooks.py": 'doc_events = {"Customer": {"validate": "acme.api.v"}}\n',
+                "acme/api.py": "from erpnext.selling import x\n",
+                "acme/fixtures/custom_field.json": json.dumps([{"doctype": "Custom Field", "dt": "Salary Slip"},
+                                                               {"doctype": "Custom Field", "dt": "Salary Slip"}]),
+                "acme/acme/doctype/acme_settings/acme_settings.json": "{}",
+            })
+            subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=repo, check=True)
+            info = deps.inspect(f"file://{repo}", "version-15")
+        self.assertEqual(info.doctypes, {"acme_settings"})
+        self.assertEqual(sorted((k, t) for k, t, _ in info.uses),
+                         [("doctype", "Customer"), ("doctype", "Salary Slip"), ("module", "acme"), ("module", "erpnext")])
+
+    def resolve(self, infos, picked, present=()):
+        apps = {n: {"repo": f"r/{n}", "branch": "version-15", "title": n.title(), "added_for": None} for n in picked}
+        return deps.resolve(apps, CATALOG, "version-15", fake_inspect({f"r/{n}": i for n, i in infos.items()}), present)
+
+    def test_custom_app_goes_after_the_app_whose_doctypes_it_customizes(self):
+        hr = deps.AppInfo("hr", "Hr", "", "", {}, doctypes=frozenset({"salary_slip"}))
+        acme = deps.AppInfo("acme", "Acme", "", "", {}, uses=[("doctype", "Salary Slip", "adds Custom Field to Salary Slip")])
+        res = self.resolve({"hr": hr, "acme": acme}, ["acme", "hr"])
+        self.assertEqual(res.order, ["hr", "acme"])
+        self.assertEqual(res.apps["acme"]["after"], ["Acme after Hr: it adds Custom Field to Salary Slip"])
+        self.assertEqual(res.errors, [])
+
+    def test_declared_order_wins_over_an_inferred_one(self):
+        hr = deps.AppInfo("hr", "Hr", "", "", {"acme": ""}, doctypes=frozenset({"salary_slip"}))
+        acme = deps.AppInfo("acme", "Acme", "", "", {}, uses=[("doctype", "Salary Slip", "a"), ("module", "hr", "b")])
+        res = self.resolve({"hr": hr, "acme": acme}, ["hr", "acme"])
+        self.assertEqual(res.order, ["acme", "hr"])
+        self.assertEqual(len(res.notices), 1)
+        self.assertIn("that order is kept", res.notices[0])
+
+    def test_a_catalog_app_used_but_not_picked_is_suggested_not_added(self):
+        acme = deps.AppInfo("acme", "Acme", "", "", {}, uses=[
+            ("module", "erpnext", "imports erpnext in acme/api.py"), ("module", "requests", "imports requests"),
+            ("module", "pc", "imports pc"), ("module", "frappe", "imports frappe")])
+        res = self.resolve({"acme": acme}, ["acme"])
+        self.assertEqual(res.order, ["acme"])
+        self.assertEqual(res.suggest, [{"app": "erpnext", "title": "ERPNext", "why": "Acme imports erpnext in acme/api.py"},
+                                       {"app": "pc", "title": "Platform Commons", "why": "Acme imports pc"}])
+        self.assertEqual([s["app"] for s in self.resolve({"acme": acme}, ["acme"], present={"erpnext"}).suggest], ["pc"])
+        res16 = deps.resolve({"acme": {"repo": "r/acme", "branch": "version-16", "title": "Acme", "added_for": None}},
+                             CATALOG, "version-16", fake_inspect({"r/acme": acme}))
+        self.assertIn("Platform Commons is not available for this version", " ".join(res16.notices))

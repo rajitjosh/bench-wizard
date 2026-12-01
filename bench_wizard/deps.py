@@ -20,6 +20,8 @@ class AppInfo:
     requires_python: str
     requires: dict  # required app -> version range, "" when unknown
     requires_node: int = 0  # lowest Node major its package.json files accept, 0 when unstated
+    doctypes: frozenset = frozenset()  # its own DocTypes, as their folder names ("sales_invoice")
+    uses: list = field(default_factory=list)  # (kind, target, why): what it builds on without declaring it
 
 
 @dataclass
@@ -28,6 +30,7 @@ class Resolution:
     apps: dict = field(default_factory=dict)
     notices: list = field(default_factory=list)
     errors: list = field(default_factory=list)
+    suggest: list = field(default_factory=list)  # {app, title, why}: catalog apps an app builds on, not picked
     node: str = ""  # Node major for the bench: the version's, raised to what the apps need
 
 
@@ -87,6 +90,70 @@ def read_hooks(text):
         elif isinstance(value, str):
             out[name] = value
     return out
+
+
+# hooks.py dicts keyed by the DocTypes an app customizes, with what that means, for the Review screen
+DOCTYPE_HOOKS = {
+    "override_doctype_class": "overrides the {} class", "extend_doctype_class": "extends the {} class",
+    "doc_events": "hooks into {} events", "doctype_js": "adds a form script to {}",
+    "doctype_list_js": "adds a list script to {}", "doctype_tree_js": "adds a tree script to {}",
+    "permission_query_conditions": "filters who sees {}", "has_permission": "checks permissions on {}",
+    "override_doctype_dashboards": "changes the {} dashboard", "standard_queries": "replaces the {} search",
+}
+# The field of a fixture record that names the DocType it customizes (Custom Field, Property Setter,
+# Client Script, Workflow, Print Format, Report...)
+FIXTURE_TARGETS = ("dt", "doc_type", "document_type", "ref_doctype", "reference_doctype")
+DOCTYPE_JSON = re.compile(r"(?:^|/)doctype/([^/]+)/\1\.json$")
+IMPORT = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_]\w*)", re.M)
+DOTTED = re.compile(r"([a-z_][a-z0-9_]*)\.[A-Za-z_][\w.]*")
+SCAN_PY_LIMIT = 400  # an app with more .py files than this (ERPNext, HRMS) is not scanned for imports
+
+
+def doctype_folder(name):
+    """The folder Frappe keeps a DocType in: frappe.scrub of its name."""
+    return name.replace(" ", "_").replace("-", "_").lower()
+
+
+def read_customizations(text):
+    """(kind, target, why) for what hooks.py builds on: ("doctype", "Sales Invoice", "overrides the Sales
+    Invoice class"), and ("module", "erpnext", ...) for each dotted path into a module, e.g. an override of
+    "erpnext.x.y"."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    uses = []
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in DOCTYPE_HOOKS and isinstance(node.value, ast.Dict)):
+            for key in node.value.keys:
+                if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value != "*":
+                    uses.append(("doctype", key.value, DOCTYPE_HOOKS[node.targets[0].id].format(key.value)))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED.fullmatch(node.value):
+            uses.append(("module", node.value.split(".", 1)[0], f"names {node.value} in hooks.py"))
+    return uses
+
+
+def read_fixture_uses(path, text):
+    """("doctype", target, why) for each fixture record that customizes another DocType."""
+    try:
+        records = json.loads(text)
+    except ValueError:
+        return []
+    uses = []
+    for record in records if isinstance(records, list) else []:
+        target = next((record[k] for k in FIXTURE_TARGETS if isinstance(record, dict)
+                       and isinstance(record.get(k), str) and record[k]), None)
+        if target:
+            uses.append(("doctype", target, f"adds {record.get('doctype') or 'a record'} to {target} "
+                                            f"({path.split('/', 1)[-1]})"))
+    return uses
+
+
+def read_imports(path, text):
+    """("module", top-level module, why) for each module a .py file imports."""
+    return [("module", module, f"imports {module} in {path}") for module in IMPORT.findall(text)]
 
 
 _CLAUSE = re.compile(r"^(>=|<=|==|~=|!=|>|<)\s*(\d+(?:\.\d+)*)")
@@ -173,6 +240,23 @@ def _show(repo_dir, path, env=None):
     return result.stdout if result.returncode == 0 else None
 
 
+def _read_files(clone, paths, env=None):
+    """{path: text} of many files of a blobless clone: one checkout fetches every missing blob in one request,
+    where `git show` per file would fetch them one by one."""
+    listing = os.path.join(os.path.dirname(clone), "paths.txt")
+    with open(listing, "w") as fh:
+        fh.write("\n".join(paths) + "\n")
+    _git(["--literal-pathspecs", "checkout", "HEAD", f"--pathspec-from-file={listing}"], cwd=clone, env=env)
+    out = {}
+    for path in paths:
+        try:
+            with open(os.path.join(clone, path), errors="replace") as fh:
+                out[path] = fh.read()
+        except OSError:
+            pass
+    return out
+
+
 def inspect(repo, branch, env=None):
     """Read pyproject.toml and hooks.py from a repo without checking it out.
 
@@ -201,18 +285,32 @@ def inspect(repo, branch, env=None):
                 break
         if not folder and len(hooks_dirs) == 1:
             folder = hooks_dirs[0]
-        hooks = read_hooks(_show(clone, f"{folder}/hooks.py", env) or "") if folder else read_hooks("")
+        hooks_text = (_show(clone, f"{folder}/hooks.py", env) or "") if folder else ""
+        hooks = read_hooks(hooks_text)
         # Nested frontends (e.g. chat/frontend) can need a newer Node than the root package.json says.
         packages = [f for f in files if f.rsplit("/", 1)[-1] == "package.json" and "node_modules/" not in f]
         node = max((read_node_floor(_show(clone, f, env) or "") for f in packages), default=0)
+
+        # What it builds on without declaring it: other apps' DocTypes it customizes, and modules it uses
+        uses = read_customizations(hooks_text)
+        fixtures = [f for f in files if folder and f.startswith(f"{folder}/fixtures/") and f.endswith(".json")]
+        py = [f for f in files if f.endswith(".py")]
+        wanted = fixtures + (py if len(py) <= SCAN_PY_LIMIT else [])
+        for path, text in (_read_files(clone, wanted, env) if wanted else {}).items():
+            uses += read_fixture_uses(path, text) if path.endswith(".json") else read_imports(path, text)
+        doctypes = frozenset(m.group(1) for f in files if (m := DOCTYPE_JSON.search(f)))
 
     name = hooks["app_name"] or folder or project["name"].replace("-", "_")
     requires = dict(project["deps"])
     for required in hooks["required_apps"]:
         requires.setdefault(required, "")
     requires.pop(name, None)
+    first = {}  # one reason per target: an app adds dozens of custom fields to one DocType
+    for kind, target, why in uses:
+        first.setdefault((kind, target), why)
     return AppInfo(name, hooks["app_title"] or name, hooks["app_description"],
-                   project["requires_python"], requires, node)
+                   project["requires_python"], requires, node, doctypes,
+                   [(kind, target, why) for (kind, target), why in first.items()])
 
 
 def _branch_major(branch):
@@ -314,4 +412,37 @@ def resolve(selected, catalog, version, inspect_fn=inspect, present=()):
     except CycleError as exc:
         res.errors.append(str(exc))
         res.order = names
+        return res
+    _infer_order(res, graph, infos, catalog, version, present)
     return res
+
+
+def _infer_order(res, graph, infos, catalog, version, present):
+    """Put each app after the apps whose DocTypes it customizes or whose code it uses, though it does not declare
+    them: its fixtures and overrides need them installed first. What the apps declare wins any conflict."""
+    owner = {doctype: name for name, info in infos.items() for doctype in info.doctypes}
+    titles = {name: app["title"] for name, app in res.apps.items()}
+    names, refused = list(res.apps), set()
+    for name, info in infos.items():
+        title = titles[name]
+        for kind, target, why in info.uses:
+            other = owner.get(doctype_folder(target)) if kind == "doctype" else target
+            if other in (None, name, "frappe") or other in graph[name] or other in present or (name, other) in refused:
+                continue
+            if other in res.apps:
+                trial = dict(graph, **{name: graph[name] | {other}})
+                try:
+                    res.order = toposort(names, trial)
+                except CycleError:
+                    refused.add((name, other))
+                    res.notices.append(f"{title} {why}, so it would go after {titles[other]}, but {titles[other]} "
+                                       f"has to go after {title} by what the apps declare; that order is kept.")
+                    continue
+                graph = trial
+                res.apps[name].setdefault("after", []).append(f"{title} after {titles[other]}: it {why}")
+            elif kind == "module" and other in catalog["apps"] and all(s["app"] != other for s in res.suggest):
+                known = catalog["apps"][other]
+                if version in known["branches"]:
+                    res.suggest.append({"app": other, "title": known["title"], "why": f"{title} {why}"})
+                else:
+                    res.notices.append(f"{title} {why}, but {known['title']} is not available for this version.")

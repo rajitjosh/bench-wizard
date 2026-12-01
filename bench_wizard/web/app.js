@@ -673,7 +673,12 @@ function viewReview() {
     back + '<div class="right"><button class="btn" data-act="replan">Try again</button></div>'];
   const p = S.plan;
   const order = (p.existing ? [] : ['frappe (' + p.version + ')']).concat(p.apps.map((a) => `${a.name} (${a.branch})`)).join(' → ');
-  const added = p.apps.filter((a) => a.added_for).map((a) => `<span class="badge blue">${esc(a.title)} added because ${esc(a.added_for)} needs it</span>`).join(' ');
+  const added = p.apps.filter((a) => a.added_for).map((a) => `<span class="badge blue">${esc(a.title)} added because ${esc(a.added_for)} needs it</span>`).join(' ')
+    + p.apps.flatMap((a) => a.after || []).map((why) => ` <span class="badge">${esc(why)}</span>`).join('');
+  // A catalog app another app's code or hooks use, though it does not declare it: one click adds it.
+  const suggest = (p.suggest || []).filter((s) => S.apps[s.app] && S.apps[s.app].available && !S.apps[s.app].selected)
+    .map((s) => `<div class="note">${INFO}<span><strong>${esc(s.why)}, but ${esc(s.title)} is not in the list.</strong></span>
+      <button class="btn sm tonal" data-act="add-app" data-arg="${esc(s.app)}">${icon('add', 18)}Add ${esc(s.title)}</button></div>`).join('');
   const passed = p.checks.filter((c) => c.ok).length;
   const view = `<div class="head"><h1>Review</h1><p class="lead">This is exactly what will run. Go back to change anything; nothing is written until you start.</p></div>
     <section class="card"><div class="row"><h2>Summary</h2><a href="#" data-act="goto" data-arg="project" class="small">Edit project</a></div><div class="kv">
@@ -686,6 +691,7 @@ function viewReview() {
       <div><div class="k">Site data</div><div class="v">${p.restore ? 'Restored from <span class="mono">' + esc(S.restore.sql) + '</span>' : 'New empty site'}</div></div>`}
       ${p.migrate ? '' : `<div class="full"><div class="k">${p.existing && !p.restore ? 'Apps to add, in install order' : 'Apps, in install order'}</div><div class="v mono">${esc(order)}</div>${added ? `<div class="v">${added}</div>` : ''}</div>`}
     </div></section>
+    ${suggest}
     ${p.notices.length ? `<div class="note info">${INFO}<span>${p.notices.map(esc).join('<br>')}</span></div>` : ''}
     <section class="card"><div class="row"><h2>Pre-flight checks</h2><span class="badge ${p.ok ? 'green' : 'red'}">${passed} of ${p.checks.length} passed</span></div>
       <div class="chk">${p.checks.map((c) => `<div class="crow"><span class="dotc ${c.ok ? 'ok' : 'fail'}">${icon(c.ok ? 'check' : 'priority_high', 16)}</span><span>${esc(c.label)}</span>${c.install_node ? ` <button class="btn sm tonal" data-act="pf-node" data-arg="${esc(c.install_node)}" ${S.pfNode ? 'disabled' : ''}>${S.pfNode === c.install_node ? '<span class="spin"></span> Installing…' : `Install Node ${esc(c.install_node)}`}</button>` : ''}</div>`).join('')}</div></section>
@@ -1622,6 +1628,7 @@ const ACTIONS = {
   'dep-all': () => { for (const n of S.depWarn.others.concat(S.depWarn.app)) S.apps[n].selected = false; S.depWarn = null; render(); },
   'dep-keep': () => { S.depWarn = null; render(); },
   replan: buildPlan,
+  'add-app': (name) => { toggleApp(name, true); buildPlan(); },
   'pf-node': async (node) => {  // Node (and its Yarn) for an app that needs a newer one than System check installed
     S.pfNode = node; S.runMsg = ''; render();
     for (const id of ['node', 'yarn']) {
