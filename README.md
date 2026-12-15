@@ -152,7 +152,9 @@ site database. Click **Verify**. If root has no password yet (a fresh install), 
 
 - Tick apps from the catalog; each shows its repo, branch (tags work too) and what it requires. Selecting an
   app also selects what it needs.
-- **Add a custom app** from any Git URL. Its name and requirements are read from the repository.
+- **Add a custom app** from any Git URL. Its name and requirements are read from the repository: only
+  `pyproject.toml` and `hooks.py`, so adding is quick even for a big app. Its other files are read once, at
+  Review, to [work out the install order](#how-the-install-order-is-worked-out).
 - **Paste an app list** as JSON, `[{"url": "…", "branch": "…"}]`. This is what the
   [extension](#browser-extension-copy-apps-from-a-frappe-cloud-site) fills for you.
 - **Frappe Cloud Marketplace.** Type an app's name (the list is the Marketplace's published apps) and click
@@ -196,6 +198,9 @@ other one, and Review says why, e.g. *Platform Commons App after ERPNext: it hoo
 declare wins: a link that would contradict it is left out, with a notice. When an app imports, or names in
 `hooks.py`, a catalog app that is not picked, Review shows a note with **Add** *app*; nothing is added unless you
 click it.
+
+When an app's files cannot be read in time (a big app on a slow connection), the plan goes ahead without them
+and Review names the app: its install order then follows only what it declares. **Re-run checks** tries again.
 
 Limits: a DocType is only matched to apps in the list, so an app that customizes ERPNext's DocTypes but never
 imports `erpnext` gets no **Add ERPNext** note when ERPNext is not picked. An app already on a site that breaks when
@@ -482,6 +487,12 @@ error lines and tracebacks (shown in red anyway), and **Follow** adds new lines 
 
 Every setup, migrate, build or port change is a **run**, listed under **Runs** in the side bar with its state.
 While one runs you can click **New setup** and start another: a second bench, a migrate in another bench, a build.
+
+A setup you have not started yet waits for you. Go to Projects, a bench or a run halfway through, and the side bar
+shows **Continue setup** with the step and the site, e.g. *Review · erp.localhost*; the steps above it lead back to
+any step already done. The answers are also kept in the browser, so a reload or a closed tab loses nothing but the
+passwords and backup encryption keys, which are never stored: the wizard opens on Project to ask for them again,
+then goes on from there. A reload on Projects, a bench or a run reopens that page.
 Click a run to see its steps and log again; the × removes a finished run from the list. Two runs that work in the
 same bench folder are refused, so they cannot get in each other's way. Closing the window does not stop runs:
 reopen the wizard's URL to come back to them.
