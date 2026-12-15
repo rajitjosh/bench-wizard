@@ -19,6 +19,7 @@ const S = {
   runs: [], pwFor: {}, benchMigrate: false, migrateSites: {},
   proj: null, projFilter: 'all', projBusy: '', projMsg: '', projNote: '', projSite: {}, portEdits: {}, addFolder: '',
   mpApps: null, mpQuery: '', mpBusy: false, mpMsg: '', mp: null, mpBranch: '', migrateBackup: true, bp: null, fx: null,
+  resumed: false, resumeStep: '',
 };
 
 // Every answer as the page first had it, for "Start over"; what is not an answer (checks, runs, projects) is kept.
@@ -171,13 +172,17 @@ const selectedApps = () => Object.entries(S.apps).filter(([, a]) => a.selected);
 function render() {
   const index = STEPS.findIndex(([id]) => id === S.step);
   S.reached = Math.max(S.reached, index);
+  if (index >= STEPS.findIndex(([id]) => id === S.resumeStep)) S.resumeStep = '';
   const locked = !!S.run;
-  $('progress').style.width = index < 0 ? '0' : Math.round(((index + (S.step === 'done' ? 1 : 0.5)) / STEPS.length) * 100) + '%';
+  // On Projects or a bench page the steps show the setup left in progress, and lead back into it.
+  const away = !locked && (S.step === 'projects' || S.step === 'bench') && !!S.wizStep;
+  const at = away ? STEPS.findIndex(([id]) => id === S.wizStep) : index;
+  $('progress').style.width = at < 0 ? '0' : Math.round(((at + (S.step === 'done' ? 1 : 0.5)) / STEPS.length) * 100) + '%';
   $('steps').innerHTML = STEPS.map(([id, label], i) => {
     const failed = id === 'run' && S.run && ['failed', 'cancelled'].includes(S.run.state);
-    const cls = id === S.step ? 'current' : (i < index ? 'done' : '');
+    const cls = id === S.step ? 'current' : (i < at ? 'done' : '');
     const mark = cls === 'done' ? icon('check', 16) : i + 1;
-    const canGo = !locked && i < index && i < 4;  // forward moves go through Continue and its checks
+    const canGo = !locked && i < 4 && (away ? i <= at : i < index);  // forward moves go through Continue and its checks
     const inner = `<span class="n">${mark}</span>${esc(label)}`;
     return canGo ? `<button class="vstep link ${cls}" data-act="goto" data-arg="${id}">${inner}</button>`
       : `<span class="vstep ${cls} ${failed ? 'failed' : ''}">${inner}</span>`;
@@ -196,6 +201,9 @@ function render() {
   $('footer').innerHTML = footer;
   if (S.step === 'run') paintLog();
   if (S.step === 'bench') paintBenchLog();
+  // The page, in the address, so a reload reopens it (the wizard steps resume from the saved draft instead).
+  const where = S.run ? 'run:' + S.run.run_id : S.step === 'bench' && S.bp ? 'bench:' + S.bp.folder : S.step === 'projects' ? 'projects' : '';
+  if (decodeURIComponent(location.hash.slice(1)) !== where) history.replaceState(null, '', location.pathname + location.search + (where ? '#' + encodeURIComponent(where) : ''));
 }
 
 const field = (label, key, opts = {}) => `
@@ -212,7 +220,8 @@ const radio = (act, arg, on, title, desc, extra = '', disabled = false) => `
     <span class="dot"><i></i></span><span><span class="t">${title}</span><span class="d">${esc(desc)}</span>${extra}</span>
   </button>`;
 
-const modeCard = () => `<section class="card"><h2>Bench</h2><div class="grid2" role="radiogroup" aria-label="Bench">
+const modeCard = () => (S.resumed && S.resumeStep ? `<div class="note info">${INFO}<span><strong>Your setup was kept.</strong> Passwords and backup encryption keys are not kept when the page is closed: enter them again, then continue where you left off.</span></div>` : '')
+  + `<section class="card"><h2>Bench</h2><div class="grid2" role="radiogroup" aria-label="Bench">
   ${radio('mode', 'new', S.mode === 'new', 'Create a new bench', 'Set up Frappe, the apps and a site from scratch.')}
   ${radio('mode', 'existing', S.mode === 'existing', 'Add apps to an existing bench', 'Load a bench on this machine, then install more apps on one of its sites, add a new site from a backup, or migrate its sites.')}
 </div></section>`;
@@ -1511,7 +1520,7 @@ function newBenchFor(u) {
 }
 
 function resetWizard() {
-  Object.assign(S, { plan: null, reached: 0, folderEdited: false, siteEdited: false, appsKey: '', showPw: false, bench: null, benchSite: '', benchNew: false, benchMigrate: false, wizStep: '' });
+  Object.assign(S, { plan: null, reached: 0, folderEdited: false, siteEdited: false, appsKey: '', showPw: false, bench: null, benchSite: '', benchNew: false, benchMigrate: false, wizStep: '', resumeStep: '' });
   applyPreset(S.preset);
 }
 
@@ -1803,11 +1812,65 @@ async function boot() {
   }
   S.version = S.catalog.default_version;
   applyPreset(S.catalog.default_preset);
+  blank = answers();
+  const step = loadDraft();
   await refreshRuns();
+  const hash = decodeURIComponent(location.hash.slice(1));
+  const page = hash.split(':')[0], arg = hash.slice(page.length + 1);
   const running = S.runs.find((r) => r.state === 'running');
-  if (running) return attachRun(running.run_id);
+  // A reload stays on the page it was on; the setup in progress waits behind "Continue setup".
+  if (page === 'run' && S.runs.some((r) => r.run_id === arg)) { S.wizStep = step; return attachRun(arg); }
+  if (running && !['projects', 'bench'].includes(page)) { S.wizStep = step; return attachRun(running.run_id); }
+  if (page === 'projects' || (page === 'bench' && arg)) {
+    if (page === 'projects') ACTIONS.projects(); else openBench(arg);
+    S.wizStep = step;
+    return render();
+  }
+  if (step === 'project') S.step = step;
   render();
+  if (step && step !== 'project') go(step);
 }
+
+// The setup in progress, kept in this browser so a reload or a closed tab does not lose it.
+// Passwords and backup keys are never kept: resuming lands where they are typed again.
+const DRAFT = ['reached', 'version', 'preset', 'folder', 'site', 'db', 'folderEdited', 'siteEdited', 'siteData', 'mode',
+  'benchFolder', 'bench', 'benchSite', 'benchNew', 'benchMigrate', 'migrateSites', 'migrateBackup', 'restore', 'backup',
+  'backupPath', 'apps', 'appsKey'];
+const WIZARD = ['project', 'check', 'apps', 'review'];
+// The answers of a fresh start: anything else, even typed on the Project step alone, is a setup worth going back to.
+const answers = () => JSON.stringify(DRAFT.map((k) => S[k]));
+let blank = '';
+
+function saveDraft() {
+  // Sent back to type passwords again, the setup still resumes at the step it had reached.
+  const step = S.resumeStep || (WIZARD.includes(S.step) ? S.step : S.wizStep);
+  try {
+    if (!S.catalog || !step) return localStorage.removeItem('bw-draft');
+    const d = Object.fromEntries(DRAFT.map((k) => [k, S[k]]));
+    localStorage.setItem('bw-draft', JSON.stringify(Object.assign(d, { step, restore: { ...S.restore, backup_key: '', site_key: '' } })));
+  } catch (e) { /* private window: not kept */ }
+}
+
+function loadDraft() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem('bw-draft') || 'null'); } catch (e) { /* nothing kept */ }
+  if (!d || !WIZARD.includes(d.step) || !S.catalog.frappe_versions[d.version]) return '';
+  const { step } = d;
+  delete d.step;
+  Object.assign(S, d);
+  if (step === 'project') return step;
+  S.resumeStep = step;
+  if (!validateProject()) {  // its passwords, kept nowhere, are typed again there
+    for (const k of ['pw', 'rootPw']) if (S.errors[k]) S.errors[k] = 'Passwords are not kept when the page is closed: enter it again';
+    S.resumed = true;
+    return 'project';
+  }
+  S.errors = {};
+  // A new bench's MariaDB root password is typed on System check.
+  return S.mode === 'new' && WIZARD.indexOf(step) > 1 ? 'check' : step;
+}
+
+addEventListener('pagehide', saveDraft);
 
 // ---------------------------------------------------------------- runs list (rail)
 const RUN_ICON = { done: icon('check', 18), failed: icon('priority_high', 18), cancelled: icon('priority_high', 18), running: '<span class="spin"></span>' };
@@ -1820,9 +1883,15 @@ function runLabel(s) {
 function paintRuns() {
   const el = $('runs');
   const away = S.run || S.step === 'projects' || S.step === 'bench';
-  el.innerHTML = `<div class="rrow ${S.step === 'projects' || S.step === 'bench' ? 'current' : ''}"><button class="rbtn" data-act="projects">
+  // A setup someone moved past its first step is worth a row of its own: "New setup" alone hid it.
+  const draft = away && S.wizStep && (S.wizStep !== 'project' || S.reached > 0 || answers() !== blank);
+  const step = draft && STEPS.find(([id]) => id === S.wizStep);
+  const target = S.mode === 'existing' && S.bench ? tilde(S.benchFolder) : S.site || tilde(S.folder);
+  el.innerHTML = (draft ? `<div class="rrow resume"><button class="rbtn" data-act="new-setup" title="Back to the setup you left${step ? ' at ' + esc(step[1]) : ''}">
+      <span class="ic running">${ARROW}</span><span class="t"><span>Continue setup</span><small>${step ? esc(step[1]) : ''}${target ? ` · <span class="mono">${esc(target)}</span>` : ''}</small></span></button></div>` : '')
+    + `<div class="rrow ${S.step === 'projects' || S.step === 'bench' ? 'current' : ''}"><button class="rbtn" data-act="projects">
       <span class="ic waiting">${icon('apps', 18)}</span><span class="t"><span>Projects</span><small>All benches, sites and ports</small></span></button></div>`
-    + `<div class="rhead"><span>${S.runs.length ? 'Runs' : ''}</span>${away ? `<button class="btn sm" data-act="new-setup">${icon('add', 18)}New setup</button>` : ''}</div>`
+    + `<div class="rhead"><span>${S.runs.length ? 'Runs' : ''}</span>${away && !draft ? `<button class="btn sm" data-act="new-setup">${icon('add', 18)}New setup</button>` : ''}</div>`
     + S.runs.map((r) => `<div class="rrow ${S.run && S.run.run_id === r.run_id ? 'current' : ''}">
       <button class="rbtn" data-act="open-run" data-arg="${esc(r.run_id)}" title="${esc(r.summary.folder)}">
         <span class="ic ${r.state === 'cancelled' ? 'failed' : esc(r.state)}">${RUN_ICON[r.state] || '<i class="pip"></i>'}</span>
