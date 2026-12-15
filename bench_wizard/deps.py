@@ -22,6 +22,7 @@ class AppInfo:
     requires_node: int = 0  # lowest Node major its package.json files accept, 0 when unstated
     doctypes: frozenset = frozenset()  # its own DocTypes, as their folder names ("sales_invoice")
     uses: list = field(default_factory=list)  # (kind, target, why): what it builds on without declaring it
+    scanned: bool = True  # False when its files could not be read in time, so `uses` may be missing some
 
 
 @dataclass
@@ -230,7 +231,7 @@ def _git(args, cwd=None, timeout=120, env=None):
         return subprocess.run(["git", *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        raise InspectError(f"git {args[0]} timed out") from exc
+        raise InspectError(f"git {next(a for a in args if not a.startswith('-'))} timed out") from exc
     except OSError as exc:
         raise InspectError(f"cannot run git: {exc}") from exc
 
@@ -246,7 +247,10 @@ def _read_files(clone, paths, env=None):
     listing = os.path.join(os.path.dirname(clone), "paths.txt")
     with open(listing, "w") as fh:
         fh.write("\n".join(paths) + "\n")
-    _git(["--literal-pathspecs", "checkout", "HEAD", f"--pathspec-from-file={listing}"], cwd=clone, env=env)
+    try:
+        _git(["--literal-pathspecs", "checkout", "HEAD", f"--pathspec-from-file={listing}"], cwd=clone, env=env)
+    except InspectError:
+        return None  # the scan only refines install order: a slow fetch of hundreds of files must not fail
     out = {}
     for path in paths:
         try:
@@ -257,10 +261,11 @@ def _read_files(clone, paths, env=None):
     return out
 
 
-def inspect(repo, branch, env=None):
+def inspect(repo, branch, env=None, scan=True):
     """Read pyproject.toml and hooks.py from a repo without checking it out.
 
-    `branch` may be a branch or a tag. `env` carries Git credentials, if any.
+    `branch` may be a branch or a tag. `env` carries Git credentials, if any. `scan` also reads its fixtures and
+    Python files for what it uses without declaring it: slow on a big app, and only install order needs it.
     """
     with tempfile.TemporaryDirectory(prefix="bench-wizard-") as tmp:
         clone = os.path.join(tmp, "r")
@@ -295,8 +300,9 @@ def inspect(repo, branch, env=None):
         uses = read_customizations(hooks_text)
         fixtures = [f for f in files if folder and f.startswith(f"{folder}/fixtures/") and f.endswith(".json")]
         py = [f for f in files if f.endswith(".py")]
-        wanted = fixtures + (py if len(py) <= SCAN_PY_LIMIT else [])
-        for path, text in (_read_files(clone, wanted, env) if wanted else {}).items():
+        wanted = fixtures + (py if len(py) <= SCAN_PY_LIMIT else []) if scan else []
+        read = _read_files(clone, wanted, env) if wanted else {}
+        for path, text in (read or {}).items():
             uses += read_fixture_uses(path, text) if path.endswith(".json") else read_imports(path, text)
         doctypes = frozenset(m.group(1) for f in files if (m := DOCTYPE_JSON.search(f)))
 
@@ -310,7 +316,7 @@ def inspect(repo, branch, env=None):
         first.setdefault((kind, target), why)
     return AppInfo(name, hooks["app_title"] or name, hooks["app_description"],
                    project["requires_python"], requires, node, doctypes,
-                   [(kind, target, why) for (kind, target), why in first.items()])
+                   [(kind, target, why) for (kind, target), why in first.items()], read is not None)
 
 
 def _branch_major(branch):
@@ -425,6 +431,9 @@ def _infer_order(res, graph, infos, catalog, version, present):
     names, refused = list(res.apps), set()
     for name, info in infos.items():
         title = titles[name]
+        if not info.scanned:
+            res.notices.append(f"{title}: its files could not be read in time, so its install order follows only "
+                               "the apps it declares. Press Re-run checks to try again.")
         for kind, target, why in info.uses:
             other = owner.get(doctype_folder(target)) if kind == "doctype" else target
             if other in (None, name, "frappe") or other in graph[name] or other in present or (name, other) in refused:

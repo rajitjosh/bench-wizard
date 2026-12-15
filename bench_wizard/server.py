@@ -137,7 +137,7 @@ class App:
     def _inspect(self, url, branch):
         repo = self._clean(url)
         try:
-            info = self.inspect_app(repo, branch, env=self._git_env())
+            info = self.inspect_app(repo, branch, env=self._git_env(), scan=False)  # name and requirements only
         except deps.InspectError as exc:
             return {"ok": False, "repo": repo, "branch": branch, "error": gitauth.scrub(str(exc))}
         return {"ok": True, "name": info.app_name, "title": info.app_title, "description": info.app_description,

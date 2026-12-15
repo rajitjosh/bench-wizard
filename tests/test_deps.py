@@ -178,6 +178,30 @@ class InspectTest(unittest.TestCase):
         subprocess.run(["git", "tag", "v1.2.3"], cwd=repo, check=True)
         self.assertEqual(deps.inspect(repo, "v1.2.3").app_title, "Tagged")
 
+    def test_slow_file_scan_does_not_fail_inspect(self):
+        repo = make_repo(self.tmp.name, "slow", {
+            "pyproject.toml": '[project]\nname = "slow"\n', "slow/hooks.py": 'app_title = "Slow"\n',
+            "slow/api.py": "import erpnext\n"})
+        real = deps._git
+
+        def git(args, **kw):
+            if "checkout" in args:
+                raise deps.InspectError("git checkout timed out")
+            return real(args, **kw)
+        deps._git = git
+        try:
+            info = deps.inspect(repo, "version-15")
+        finally:
+            deps._git = real
+        self.assertEqual((info.app_title, info.uses, info.scanned), ("Slow", [], False))
+
+    def test_no_scan_reads_no_python_files(self):
+        repo = make_repo(self.tmp.name, "quick", {
+            "pyproject.toml": '[project]\nname = "quick"\n', "quick/hooks.py": 'app_title = "Quick"\n',
+            "quick/api.py": "import erpnext\n"})
+        self.assertEqual(deps.inspect(repo, "version-15", scan=False).uses, [])
+        self.assertTrue(deps.inspect(repo, "version-15").uses)
+
     def test_missing_branch(self):
         repo = make_repo(self.tmp.name, "b", {"notes.txt": "x"})
         with self.assertRaises(deps.InspectError):
@@ -429,6 +453,11 @@ class InferredOrderTest(unittest.TestCase):
         self.assertEqual(res.order, ["hr", "acme"])
         self.assertEqual(res.apps["acme"]["after"], ["Acme after Hr: it adds Custom Field to Salary Slip"])
         self.assertEqual(res.errors, [])
+
+    def test_an_app_whose_files_were_not_read_is_named_on_review(self):
+        acme = deps.AppInfo("acme", "Acme", "", "", {}, scanned=False)
+        res = self.resolve({"acme": acme}, ["acme"])
+        self.assertTrue(any(n.startswith("Acme: its files could not be read in time") for n in res.notices))
 
     def test_declared_order_wins_over_an_inferred_one(self):
         hr = deps.AppInfo("hr", "Hr", "", "", {"acme": ""}, doctypes=frozenset({"salary_slip"}))

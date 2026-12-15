@@ -54,7 +54,7 @@ def fake_preflight(answers, resolution, backup_info, cat, env, probe=None, **kw)
 SEEN_ENV = []
 
 
-def fake_inspect_app(repo, branch, env=None):
+def fake_inspect_app(repo, branch, env=None, scan=True):
     SEEN_ENV.append((repo, dict(env or {})))
     if "bad" in repo:
         raise InspectError(f"repository not found: {repo}")
@@ -966,7 +966,7 @@ class GithubSshHostServerTest(unittest.TestCase):
         return server.App(catalog.load(ROOT / "catalog.json"), state_root="/nonexistent", token="tok",
                           inspect_app=self.record, github_ssh_host=host)
 
-    def record(self, repo, branch, env=None):
+    def record(self, repo, branch, env=None, scan=True):
         self.envs.append(env)
         return AppInfo("custom_app", "Custom App", "", "", {})
 
