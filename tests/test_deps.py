@@ -46,7 +46,7 @@ class ReadPyprojectTest(unittest.TestCase):
 
     def test_missing_tables(self):
         got = deps.read_pyproject("[build-system]\nrequires = ['flit']\n")
-        self.assertEqual(got, {"name": "", "requires_python": "", "deps": {}})
+        self.assertEqual(got, {"name": "", "requires_python": "", "deps": {}, "optional": {}, "requirements": []})
 
 
 class ReadHooksTest(unittest.TestCase):

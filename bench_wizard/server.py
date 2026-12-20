@@ -17,7 +17,7 @@ from . import catalog as catalog_mod
 from . import checks as checks_mod
 from concurrent.futures import ThreadPoolExecutor
 
-from . import deps, desktop, existing as existing_mod, gitauth, planner, preflight as preflight_mod, projects
+from . import compat as compat_mod, deps, desktop, existing as existing_mod, gitauth, planner, preflight as preflight_mod, projects
 from . import frappecloud, marketplace as market_mod, sites as sites_mod, upgrade as upgrade_mod
 from .runner import Runner
 
@@ -41,9 +41,10 @@ class App:
                  preflight=preflight_mod.run, inspect_app=deps.inspect, inspect_backup=backup_mod.inspect,
                  reveal=desktop.reveal, github_ssh_host=None, inspect_bench=existing_mod.inspect, home=None,
                  market=market_mod, port_free=projects.port_free, resources=projects.resources,
-                 start_bench=projects.start, stop_bench=projects.stop, catalog_paths=None):
+                 start_bench=projects.start, stop_bench=projects.stop, catalog_paths=None, compat=compat_mod.check):
         self.catalog = catalog
         self.catalog_paths = catalog_paths  # (shipped, the user's own) catalog.json, for saving presets
+        self.compat = compat  # do apps about to be added fit the bench's apps and their packages
         self.state_root = state_root
         self.token = token or secrets.token_urlsafe(24)
         self.checks = checks
@@ -395,6 +396,8 @@ class App:
         git_env = self._git_env()
         resolution = self.resolve(selected, self.catalog, version, present=set(bench.apps),
                                   inspect_fn=lambda repo, branch: self.inspect_app(repo, branch, env=git_env))
+        fetched = {n: resolution.infos[n] for n in resolution.order if n in resolution.infos}
+        resolution.notices = list(resolution.notices) + self.compat(bench.folder, fetched)
         node = bench.node or existing_mod.nvm_default_node() or profile["node"]
         if int(resolution.node or 0) > int(node):
             node = resolution.node

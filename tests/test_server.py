@@ -305,6 +305,20 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("no database", res["error"])
 
+    def test_apps_fetched_into_an_existing_bench_are_checked_against_its_apps(self):
+        bench = BenchInfo(str(self.tmp / "b"), "version-15", "18", ["frappe"], {"s.localhost": {"apps": ["frappe"]}})
+        self.app.inspect_bench_fn = lambda folder, cat, env: bench
+        hrms = AppInfo("hrms", "HRMS", "", "", {"frappe": ">=15.50.0"}, version="15.1.0")
+        self.app.resolve = lambda selected, *a, **kw: Resolution(order=list(selected), apps=dict(selected), infos={"hrms": hrms})
+        checked = []
+        self.app.compat = lambda folder, new: checked.append((folder, sorted(new))) or ["Version check: hrms needs frappe >=15.50.0"]
+        apps = [{"name": "hrms", "repo": "https://github.com/frappe/hrms.git", "branch": "version-15"}]
+        status, plan = self.request("POST", "/api/plan", {"existing": True, "folder": "~/b", "site": "s.localhost", "apps": apps})
+        self.assertEqual(status, 200)
+        self.assertEqual(checked, [(str(self.tmp / "b"), ["hrms"])])
+        self.assertIn("Version check: hrms needs frappe >=15.50.0", plan["notices"])
+        self.assertTrue(plan["ok"])  # a warning: the person decides
+
     def test_an_install_that_did_not_finish_is_planned_again_with_force(self):
         bench = BenchInfo(str(self.tmp / "b"), "version-15", "20", ["frappe", "erpnext"],
                           {"s.localhost": {"apps": ["frappe", "erpnext"], "unfinished": ["erpnext"]}})

@@ -262,6 +262,28 @@ Nothing in this mode removes anything from the bench, and the existing site keep
 MariaDB root password is not needed unless you add a site. If the bench has no `.nvmrc`, or an app needs a newer
 Node than the bench uses, the wizard writes the bench's `.nvmrc` so `nvm use` picks the right one.
 
+### Will the new apps fit?
+
+Before an app is fetched into a bench that has apps already, Review checks it against them, as Pilot does:
+
+- **Versions, both ways.** The new app's `[tool.bench.frappe-dependencies]` and
+  `[tool.bench.optional-frappe-dependencies]` ranges are compared with the exact versions on the bench (not only the
+  major version), and every app already on the bench has its ranges for the new app compared with the branch picked.
+  `crm supports whatsapp >=1.7.0,<2.0.0, but the branch picked is whatsapp 2.0.0` is caught here, before the install.
+- **PyPI packages.** The bench's own pip runs `pip install --dry-run` of the new apps' requirements, with every other
+  app's requirements as constraints (uv's `uv pip install --dry-run` if that pip is too old). Without the constraints
+  pip would quietly replace `PyMySQL 1.1.2`, which Frappe pins, with the version the new app asks for. A clash is
+  shown with the app that asked for each package:
+
+  ```
+  ERROR: Cannot install PyMySQL==1.1.0 because these package versions have conflicting dependencies.
+  Already required by:
+    PyMySQL==1.1.2  # frappe
+  ```
+
+Both are warnings: Review still lets you start, since a range nobody maintains can be wrong. Requirements with extras
+or URLs cannot be constraints and are left out. Offline, the PyPI check says it was skipped.
+
 ## Migrating several sites at once
 
 ![Three sites of one bench migrating side by side while another bench builds its assets](screenshots/7-migrate-sites.png)

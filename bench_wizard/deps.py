@@ -23,6 +23,9 @@ class AppInfo:
     doctypes: frozenset = frozenset()  # its own DocTypes, as their folder names ("sales_invoice")
     uses: list = field(default_factory=list)  # (kind, target, why): what it builds on without declaring it
     scanned: bool = True  # False when its files could not be read in time, so `uses` may be missing some
+    version: str = ""  # its __version__, "" when unknown
+    optional: dict = field(default_factory=dict)  # app -> range: apps it works with but does not need
+    requirements: list = field(default_factory=list)  # its PyPI requirements ([project] dependencies)
 
 
 @dataclass
@@ -32,6 +35,7 @@ class Resolution:
     notices: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     suggest: list = field(default_factory=list)  # {app, title, why}: catalog apps an app builds on, not picked
+    infos: dict = field(default_factory=dict)  # app -> AppInfo of the apps that could be read
     node: str = ""  # Node major for the bench: the version's, raised to what the apps need
 
 
@@ -47,9 +51,43 @@ _SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 _PAIR = re.compile(r"""^\s*([A-Za-z0-9_.-]+|"[^"]+")\s*=\s*(["'])(.*?)\2\s*(?:#.*)?$""")
 
 
+def read_array(text, section, key):
+    """The strings of a TOML array `key = [...]` in `[section]`, comments and all; [] when there is none.
+
+    A string may hold brackets ("pkg[extra]>=1"), so the array ends at the first "]" outside a string."""
+    lines, inside, found = text.splitlines(), "", None
+    for i, line in enumerate(lines):
+        header = _SECTION.match(line)
+        if header:
+            inside = header.group(1).strip()
+            continue
+        if inside == section and re.match(rf"\s*{re.escape(key)}\s*=\s*\[", line):
+            found = "\n".join(lines[i:]).split("[", 1)[1]
+            break
+    if found is None:
+        return []
+    out, i = [], 0
+    while i < len(found):
+        ch = found[i]
+        if ch == "]":
+            break
+        if ch == "#":
+            i = found.find("\n", i) if "\n" in found[i:] else len(found)
+            continue
+        if ch in "\"'":
+            end = found.find(ch, i + 1)
+            if end < 0:
+                break
+            out.append(found[i + 1:end])
+            i = end
+        i += 1
+    return out
+
+
 def read_pyproject(text):
     """Read the few values we need. Python 3.10 has no tomllib."""
-    out = {"name": "", "requires_python": "", "deps": {}}
+    out = {"name": "", "requires_python": "", "deps": {}, "optional": {},
+           "requirements": read_array(text, "project", "dependencies")}
     section = ""
     for line in text.splitlines():
         header = _SECTION.match(line)
@@ -66,7 +104,31 @@ def read_pyproject(text):
             out["requires_python"] = value
         elif section == "tool.bench.frappe-dependencies":
             out["deps"][key] = value
+        elif section == "tool.bench.optional-frappe-dependencies":
+            out["optional"][key] = value
     return out
+
+
+_VERSION = re.compile(r"""^__version__\s*=\s*["']([^"']+)["']""", re.M)
+
+
+def read_version(text):
+    """The version an app's __init__.py states ("15.40.2"); "" when it states none."""
+    match = _VERSION.search(text or "")
+    return match.group(1) if match else ""
+
+
+def version_tuple(version):
+    """(15, 40, 2) for "15.40.2"; a pre-release tail such as "-dev" or "b1" is dropped."""
+    parts = []
+    for part in str(version or "").split("."):
+        match = re.match(r"\d+", part)
+        if not match:
+            break
+        parts.append(int(match.group()))
+        if match.group() != part:
+            break
+    return tuple(parts)
 
 
 def read_hooks(text):
@@ -277,7 +339,7 @@ def inspect(repo, branch, env=None, scan=True):
         files = _git(["ls-tree", "-r", "--name-only", "HEAD"], cwd=clone, env=env).stdout.splitlines()
         hooks_dirs = [f.split("/")[0] for f in files if re.fullmatch(r"[^/]+/hooks\.py", f)]
 
-        project = {"name": "", "requires_python": "", "deps": {}}
+        project = {"name": "", "requires_python": "", "deps": {}, "optional": {}, "requirements": []}
         if "pyproject.toml" in files:
             project = read_pyproject(_show(clone, "pyproject.toml", env) or "")
         if not hooks_dirs and not project["name"]:
@@ -291,6 +353,7 @@ def inspect(repo, branch, env=None, scan=True):
         if not folder and len(hooks_dirs) == 1:
             folder = hooks_dirs[0]
         hooks_text = (_show(clone, f"{folder}/hooks.py", env) or "") if folder else ""
+        version = read_version(_show(clone, f"{folder}/__init__.py", env)) if folder else ""
         hooks = read_hooks(hooks_text)
         # Nested frontends (e.g. chat/frontend) can need a newer Node than the root package.json says.
         packages = [f for f in files if f.rsplit("/", 1)[-1] == "package.json" and "node_modules/" not in f]
@@ -316,7 +379,8 @@ def inspect(repo, branch, env=None, scan=True):
         first.setdefault((kind, target), why)
     return AppInfo(name, hooks["app_title"] or name, hooks["app_description"],
                    project["requires_python"], requires, node, doctypes,
-                   [(kind, target, why) for (kind, target), why in first.items()], read is not None)
+                   [(kind, target, why) for (kind, target), why in first.items()], read is not None,
+                   version, dict(project["optional"]), list(project["requirements"]))
 
 
 def _branch_major(branch):
@@ -412,6 +476,7 @@ def resolve(selected, catalog, version, inspect_fn=inspect, present=()):
         why = ", ".join(f"{title} needs Node {major} or newer" for title, major in sorted(needs.items()))
         res.notices.append(f"{why}. The bench uses Node {res.node} instead of {profile['node']}.")
 
+    res.infos = infos
     names = list(res.apps)  # the order the apps were given in decides ties
     try:
         res.order = toposort(names, graph)

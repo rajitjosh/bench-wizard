@@ -734,7 +734,7 @@ function viewReview() {
       ${p.migrate ? '' : `<div class="full"><div class="k">${p.existing && !p.restore ? 'Apps to add, in install order' : 'Apps, in install order'}</div><div class="v mono">${esc(order)}</div>${added ? `<div class="v">${added}</div>` : ''}</div>`}
     </div></section>
     ${suggest}
-    ${p.notices.length ? `<div class="note info">${INFO}<span>${p.notices.map(esc).join('<br>')}</span></div>` : ''}
+    ${p.notices.length ? `<div class="note info">${INFO}<span style="white-space:pre-wrap">${p.notices.map(esc).join('\n')}</span></div>` : ''}
     <section class="card"><div class="row"><h2>Pre-flight checks</h2><span class="badge ${p.ok ? 'green' : 'red'}">${passed} of ${p.checks.length} passed</span></div>
       <div class="chk">${p.checks.map((c) => `<div class="crow"><span class="dotc ${c.ok ? 'ok' : 'fail'}">${icon(c.ok ? 'check' : 'priority_high', 16)}</span><span>${esc(c.label)}</span>${c.install_node ? ` <button class="btn sm tonal" data-act="pf-node" data-arg="${esc(c.install_node)}" ${S.pfNode ? 'disabled' : ''}>${S.pfNode === c.install_node ? '<span class="spin"></span> Installing…' : `Install Node ${esc(c.install_node)}`}</button>` : ''}</div>`).join('')}</div></section>
     <section class="card"><div class="row"><h2>Commands</h2><span class="lead small">Secrets shown as ••••</span></div>
