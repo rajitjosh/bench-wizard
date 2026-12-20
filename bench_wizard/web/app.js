@@ -972,7 +972,7 @@ function viewBench() {
     if (bp.cfg && bp.cfg.site === site) {
       extra = `<tr class="xrow"><td colspan="3"><label class="f"><span>site_config.json of ${esc(site)}</span>
         <textarea class="in area mono" data-bind="bp.cfg.text" rows="14" spellcheck="false">${esc(bp.cfg.text)}</textarea>
-        <span class="hint">Secrets show as ******** and keep their value unless you replace them. Changes apply the next time the site loads its config.</span></label>
+        <span class="hint">Secrets show as ******** and keep their value unless you replace them. The database login (<span class="mono">db_*</span>) and <span class="mono">encryption_key</span> cannot be changed here. Changes apply the next time the site loads its config.</span></label>
         ${bp.cfg.msg ? `<div class="note bad">${INFO}<span>${esc(bp.cfg.msg)}</span></div>` : ''}
         <div class="acts"><button class="btn sm primary" data-act="bp-config-save">${icon('check', 18)}Save</button><button class="btn sm" data-act="bp-config-close">Cancel</button></div></td></tr>`;
     } else if (bp.drop && bp.drop.site === site) {

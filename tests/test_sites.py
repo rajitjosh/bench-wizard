@@ -114,6 +114,21 @@ class SitesTest(unittest.TestCase):
         with self.assertRaises(sites.SiteError):
             sites.read_config(self.bench, "../a.localhost")
 
+    def test_config_refuses_to_change_the_database_login_or_encryption_key(self):
+        path = Path(self.bench) / "sites" / "a.localhost" / "site_config.json"
+        stored = {"db_name": "_abc", "db_password": "pw", "encryption_key": "k", "developer_mode": 0}
+        path.write_text(json.dumps(stored))
+        shown = json.loads(sites.read_config(self.bench, "a.localhost"))
+        for change in ({"encryption_key": "new"}, {"db_password": "new"}, {"db_name": "_other"},
+                       {"db_host": "10.0.0.5"}):
+            with self.assertRaises(sites.SiteError) as caught:
+                sites.write_config(self.bench, "a.localhost", json.dumps(dict(shown, developer_mode=1, **change)))
+            self.assertIn(next(iter(change)), str(caught.exception))
+        without_key = {k: v for k, v in shown.items() if k != "encryption_key"}
+        with self.assertRaises(sites.SiteError):
+            sites.write_config(self.bench, "a.localhost", json.dumps(without_key))
+        self.assertEqual(json.loads(path.read_text()), stored)  # nothing was written
+
     def test_login_url_from_the_session_frappe_makes(self):
         ran = []
 

@@ -365,7 +365,7 @@ Each site shows the apps installed on it. On each site:
 | **Open as Administrator** | Opens the site's desk in a new tab, already signed in, using Frappe's own login. A stopped bench is started first, since the sign-in is kept in its Redis and its web server serves the desk; the tab waits, up to a minute, until both answer. The site's name must open in a browser: names ending in `.localhost` always do; any other needs a line in `/etc/hosts`. |
 | **Own port** | Serves the site on a web port of its own as well, so it also opens by IP address from another device. See [below](#a-site-on-a-port-of-its-own). **Remove own port** undoes it. |
 | **Back up** | `bench --site … backup --with-files`. **Back up all** does every site, side by side. |
-| **Config** | Edits the site's `site_config.json`. Passwords and keys show as `********` and keep their value unless you type a new one; the file must stay valid JSON and keep its `db_name`. |
+| **Config** | Edits the site's `site_config.json`. Passwords and keys show as `********` and keep their value unless you type a new one; the file must stay valid JSON, and the database login (`db_name`, `db_password` and every other `db_*` key) and `encryption_key` cannot be changed or removed, since the database and the site's encrypted values depend on them. |
 | **Drop** | `bench drop-site`, after asking for the MariaDB root password. bench backs the site up first and moves its folder to `archived_sites`. |
 | **×** on an app | `bench --site … uninstall-app … --yes`, after you confirm. bench backs the site up first; the app stays in the bench. |
 

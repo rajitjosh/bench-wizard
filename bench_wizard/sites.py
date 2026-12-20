@@ -146,6 +146,16 @@ def read_log(folder, name, offset=None):
     return {"text": text, "offset": start + len(data), "size": size}
 
 
+MISSING = object()
+# Keys a config edit must leave as they are: the database login (db_name, db_password, db_host, db_type, ...),
+# which must match the database itself, and encryption_key, without which every encrypted value is unreadable.
+PROTECTED = re.compile(r"^db_|^encryption_key$")
+
+
+def is_protected(key):
+    return bool(PROTECTED.search(key))
+
+
 def read_config(folder, site):
     """The site's site_config.json as text, each secret shown as MASK."""
     with open(os.path.join(_site_dir(folder, site), "site_config.json")) as fh:
@@ -167,6 +177,12 @@ def write_config(folder, site, text):
     new = {k: old.get(k, v) if v == MASK else v for k, v in new.items()}
     if not new.get("db_name"):
         raise SiteError("db_name is required: without it the site cannot find its database")
+    changed = sorted(k for k in set(old) | set(new) if is_protected(k) and old.get(k, MISSING) != new.get(k, MISSING))
+    if changed:
+        raise SiteError(f"{', '.join(changed)} cannot be changed here: the site's database login and the key its "
+                        "passwords and other secrets are encrypted with must match what is already stored. Put "
+                        f"back {'its' if len(changed) == 1 else 'their'} value{'' if len(changed) == 1 else 's'} "
+                        "(or ********) to save the rest")
     tmp = path + ".bench-wizard"
     with open(tmp, "w") as fh:
         json.dump(new, fh, indent=1)
