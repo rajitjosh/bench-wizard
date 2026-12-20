@@ -3,6 +3,7 @@ migrate failed. Nothing here runs a long bench command; those go through the pla
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -301,3 +302,54 @@ def diagnose_install(output, app):
             "hint": f"{owner}'s {func} ({where}) failed while {app} was being installed: {app}'s setup runs "
                     f"{owner}'s code because {owner} builds on {app}. Fix it in {owner} (for a custom field, read it "
                     f"with doc.get), then Retry"}
+
+
+# ---------------------------------------------------------------- health
+# What Pilot's devtools show for a site, read with the site's own database login (no root needed): its recent
+# Error Log, the scheduled jobs that failed this week, and the queries it has running now. A login that is not root
+# sees only its own connections, which here are the site's.
+HEALTH = {
+    "errors": ("SELECT name, creation, IFNULL(method, ''), LEFT(IFNULL(error, ''), 4000) FROM `tabError Log` "
+               "ORDER BY creation DESC LIMIT 50", ("name", "when", "method", "error")),
+    "failed_jobs": ("SELECT name, creation, IFNULL(scheduled_job_type, ''), LEFT(IFNULL(details, ''), 4000) "
+                    "FROM `tabScheduled Job Log` WHERE status = 'Failed' AND creation > NOW() - INTERVAL 7 DAY "
+                    "ORDER BY creation DESC LIMIT 50", ("name", "when", "job", "error")),
+    "queries": ("SELECT ID, TIME, IFNULL(STATE, ''), LEFT(IFNULL(INFO, ''), 1000) FROM information_schema.PROCESSLIST "
+                "WHERE COMMAND <> 'Sleep' AND ID <> CONNECTION_ID() ORDER BY TIME DESC",
+                ("id", "seconds", "state", "query")),
+}
+_UNESCAPE = {"n": "\n", "t": "\t", "\\": "\\", "0": "\0"}
+
+
+def _batch_rows(text):
+    """Rows of `mariadb --batch --skip-column-names` output, its \\n, \\t and \\\\ escapes undone."""
+    unescape = lambda field: re.sub(r"\\(.)", lambda m: _UNESCAPE.get(m.group(1), m.group(1)), field)
+    return [[unescape(f) for f in line.split("\t")] for line in text.splitlines() if line]
+
+
+def health(folder, site, run=subprocess.run):
+    """{section: {rows} or {error}} for a MariaDB site; each section is read on its own, so one failing (a table a
+    Frappe version lacks) leaves the rest."""
+    from . import clone_site  # its config reading, shared with the clone script
+    try:
+        user, password, host, port, db = clone_site.login(folder, site)
+    except (clone_site.CloneError, KeyError) as exc:
+        return {"error": str(exc) if isinstance(exc, clone_site.CloneError) else "its site_config.json has no db_name"}
+    client = shutil.which("mariadb") or shutil.which("mysql")
+    if not client:
+        return {"error": "the mariadb client was not found on PATH"}
+    found = {}
+    for section, (sql, columns) in HEALTH.items():
+        try:
+            result = run([client, f"-u{user}", "-h", host, "-P", port, "--batch", "--skip-column-names", db, "-e", sql],
+                         env=dict(os.environ, MYSQL_PWD=password), capture_output=True, text=True, timeout=20,
+                         stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            found[section] = {"error": "timed out"}
+            continue
+        if result.returncode != 0:
+            lines = result.stderr.strip().splitlines()
+            found[section] = {"error": lines[-1] if lines else "query failed"}
+        else:
+            found[section] = {"rows": [dict(zip(columns, row)) for row in _batch_rows(result.stdout)]}
+    return found

@@ -47,6 +47,7 @@ class App:
         self.catalog_paths = catalog_paths  # (shipped, the user's own) catalog.json, for saving presets
         self.compat = compat  # do apps about to be added fit the bench's apps and their packages
         self.free_bytes = lambda path: shutil.disk_usage(path).free
+        self.site_health = sites_mod.health
         self.state_root = state_root
         self.token = token or secrets.token_urlsafe(24)
         self.checks = checks
@@ -860,6 +861,11 @@ class App:
         except (sites_mod.SiteError, OSError, ValueError) as exc:
             raise ApiError(400, f"cannot read site_config.json: {exc}")
 
+    def get_site_health(self, query, body):
+        """The site's recent errors, failed scheduled jobs and running queries, read from its database."""
+        info, _ = self._light_bench(query.get("folder"), change=False)
+        return self.site_health(info["folder"], self._site_of(info, query.get("site")))
+
     def post_site_config(self, query, body):
         info, _ = self._light_bench(body.get("folder"))
         try:
@@ -1255,6 +1261,7 @@ class App:
         ("POST", "/api/cloud/backup"): post_cloud_backup,
         ("POST", "/api/cloud/disconnect"): post_cloud_disconnect,
         ("POST", "/api/ports/allocate"): post_ports_allocate,
+        ("GET", "/api/site/health"): get_site_health,
         ("POST", "/api/bench/start"): post_bench_start,
         ("POST", "/api/bench/stop"): post_bench_stop,
         ("POST", "/api/site/port"): post_site_port,

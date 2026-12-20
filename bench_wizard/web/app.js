@@ -881,7 +881,7 @@ function viewDone() {
 // The bench page: its sites, apps, backups and logs, read from the bench each time it opens.
 const freshBench = (folder) => ({ folder, d: null, busy: 'load', msg: '', note: '', sites: null, checked: false,
   branches: {}, localOnly: {}, pick: {}, appMigrate: true, up: { version: '', d: null, stash: false, scan: {}, claude: false }, report: null, cfg: null, drop: null, migBackup: true, fcDomain: '', fcUrl: 'https://cloud.frappe.io', fc: {},
-  undo: null, clone: null, cloneBench: null, dev: null, log: { name: '', lines: [], offset: null, q: '', errors: false, follow: true } });
+  undo: null, clone: null, cloneBench: null, dev: null, health: null, log: { name: '', lines: [], offset: null, q: '', errors: false, follow: true } });
 const ERROR_LINE = /\b(ERROR|CRITICAL|FATAL)\b|\[(error|crit|alert|emerg)\]|Traceback \(most recent call last\)|^\s*[\w.]*(Error|Exception)\b:/;
 const when = (t) => new Date(typeof t === 'number' ? t * 1000 : t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const size = (n) => (n >= 1024 ** 3 ? gb(n) : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
@@ -1020,6 +1020,22 @@ function viewBench() {
         <span class="hint">Secrets show as ******** and keep their value unless you replace them. The database login (<span class="mono">db_*</span>) and <span class="mono">encryption_key</span> cannot be changed here. Changes apply the next time the site loads its config.</span></label>
         ${bp.cfg.msg ? `<div class="note bad">${INFO}<span>${esc(bp.cfg.msg)}</span></div>` : ''}
         <div class="acts"><button class="btn sm primary" data-act="bp-config-save">${icon('check', 18)}Save</button><button class="btn sm" data-act="bp-config-close">Cancel</button></div></td></tr>`;
+    } else if (bp.health && bp.health.site === site) {
+      const h = bp.health;
+      const part = (title, key, render1, empty) => {
+        const sec = h.d && h.d[key];
+        const body = !h.d ? '<p class="lead small"><span class="spin"></span> Reading…</p>'
+          : h.d.error ? `<div class="note bad">${INFO}<span>${esc(h.d.error)}</span></div>`
+          : sec.error ? `<p class="lead small">Cannot read: <span class="mono">${esc(sec.error)}</span></p>`
+          : !sec.rows.length ? `<p class="lead small">${empty}</p>` : sec.rows.map(render1).join('');
+        return `<h3>${title}${sec && sec.rows && sec.rows.length ? ` <span class="b">${sec.rows.length}</span>` : ''}</h3>${body}`;
+      };
+      const entry = (head, text) => `<details class="health"><summary>${head}</summary><pre class="mono small">${esc(text)}</pre></details>`;
+      extra = `<tr class="xrow"><td colspan="3"><div class="row"><strong>Health of ${esc(site)}</strong><div class="right"><button class="btn sm" data-act="bp-health" data-arg="${esc(site)}">${icon('refresh', 18)}Read again</button><button class="btn sm" data-act="bp-health-close">Close</button></div></div>
+        ${part('Running queries', 'queries', (q) => `<div class="small"><span class="mono">${esc(q.seconds)} s</span> ${esc(q.state)} <code class="mono">${esc(q.query)}</code></div>`, 'Nothing running on its database just now.')}
+        ${part('Failed scheduled jobs, last 7 days', 'failed_jobs', (j) => entry(`<span class="mono">${esc(j.job)}</span> · ${esc(when(j.when.replace(' ', 'T')))}`, j.error), 'None failed.')}
+        ${part('Error Log, latest', 'errors', (e) => entry(`${esc(e.method || e.name)} · ${esc(when(e.when.replace(' ', 'T')))}`, e.error), 'Empty.')}
+        <p class="lead small">Read with the site's own database login, so MariaDB must be running; the bench need not be. Full entries are in the site's desk under Error Log and Scheduled Job Log.</p></td></tr>`;
     } else if (bp.clone && bp.clone.site === site) {
       const c = bp.clone;
       const targets = c.benches ? c.benches : [{ folder: d.folder }];
@@ -1050,6 +1066,7 @@ function viewBench() {
         <button class="btn sm" data-act="bp-port" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="${own ? 'Serve this site on the bench port only' : 'Serve this site on a port of its own too, so other devices on your network can open it by IP address'}">${icon(own ? 'close' : 'add', 18)}${own ? 'Remove own port' : 'Own port'}</button>
         <button class="btn sm" data-act="bp-backup" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('storage', 18)}Back up</button>
         <button class="btn sm" data-act="bp-config" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('build', 18)}Config</button>
+        <button class="btn sm" data-act="bp-health" data-arg="${esc(site)}" title="Recent errors, failed scheduled jobs and running queries">${icon('info', 18)}Health</button>
         <button class="btn sm" data-act="bp-clone" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="Copy this site into a new site, in this bench or another one">${icon('add', 18)}Clone</button>
         ${d.snapshots[site] ? `<button class="btn sm" data-act="bp-undo" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="Restore the backup taken just before the last migrate (${esc(when(d.snapshots[site].when))})">${icon('refresh', 18)}Undo last migrate</button>` : ''}
         <button class="btn sm danger" data-act="bp-drop" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('close', 18)}Drop</button></td></tr>${extra}`;
@@ -1245,6 +1262,15 @@ const BENCH_ACTIONS = {
     render();
   },
   'bp-config-close': () => { S.bp.cfg = null; render(); },
+  'bp-health': async (site) => {
+    const bp = S.bp;
+    bp.health = { site, d: null }; bp.cfg = null; bp.drop = null; bp.undo = null; bp.clone = null; render();
+    let d;
+    try { d = await api('GET', `/api/site/health?folder=${encodeURIComponent(bp.folder)}&site=${encodeURIComponent(site)}`); }
+    catch (err) { d = { error: err.message }; }
+    if (S.bp === bp && bp.health && bp.health.site === site) { bp.health.d = d; render(); }
+  },
+  'bp-health-close': () => { S.bp.health = null; render(); },
   'bp-drop': (site) => { S.bp.drop = { site, pw: S.rootPw || '' }; S.bp.cfg = null; S.bp.undo = null; render(); },
   'bp-undo': (site) => { S.bp.undo = { site, pw: S.rootPw || '', apps: false }; S.bp.cfg = null; S.bp.drop = null; render(); },
   'bp-undo-close': () => { S.bp.undo = null; render(); },

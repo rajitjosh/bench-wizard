@@ -384,3 +384,29 @@ class FrappeCloudTest(unittest.TestCase):
             raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(body))
         with self.assertRaisesRegex(frappecloud.CloudError, "^Invalid token$"):
             frappecloud.call("get_status", "T", open_url=open_url)
+
+
+class HealthTest(unittest.TestCase):
+    def test_reads_each_section_with_the_sites_own_login_and_undoes_batch_escapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bench = Path(tmp)
+            (bench / "sites" / "a.localhost").mkdir(parents=True)
+            (bench / "sites" / "a.localhost" / "site_config.json").write_text(json.dumps({"db_name": "_abc", "db_password": "pw"}))
+            calls = []
+
+            def run(argv, env, **kw):
+                calls.append((argv, env["MYSQL_PWD"]))
+                sql = argv[-1]
+                if "Scheduled Job Log" in sql:
+                    return subprocess.CompletedProcess(argv, 1, "", "ERROR 1146 (42S02): Table doesn't exist")
+                if "Error Log" in sql:
+                    return subprocess.CompletedProcess(argv, 0, "e1\t2026-12-01 10:00:00\tapi.x\tTraceback\\nKeyError: \\\\x\n", "")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            found = sites.health(str(bench), "a.localhost", run)
+        self.assertEqual(found["errors"]["rows"], [{"name": "e1", "when": "2026-12-01 10:00:00", "method": "api.x",
+                                                    "error": "Traceback\nKeyError: \\x"}])
+        self.assertIn("doesn't exist", found["failed_jobs"]["error"])
+        self.assertEqual(found["queries"]["rows"], [])
+        self.assertTrue(all("-u_abc" in argv and pw == "pw" and "pw" not in argv for argv, pw in calls))
+        self.assertIn("error", sites.health(str(bench), "missing.localhost"))
+

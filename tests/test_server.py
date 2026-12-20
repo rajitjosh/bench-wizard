@@ -658,6 +658,15 @@ class ServerTest(unittest.TestCase):
                                                           "patch": "erpnext.patches.v15_0.two"})
         self.assertEqual([s["id"] for s in plan["steps"]], ["skip-patch", "migrate"])
 
+    def test_site_health_is_read_even_on_a_bench_pilot_manages(self):
+        from tests.test_projects import make_bench
+        bench = make_bench(self.tmp / "home" / "b", sites=("a.localhost",))
+        (Path(bench) / "bench.toml").write_text('[bench]\nname = "b"\n')
+        self.app.site_health = lambda folder, site: {"errors": {"rows": [{"name": "e1"}]}, "site": site}
+        status, res = self.request("GET", f"/api/site/health?folder={bench}&site=a.localhost")
+        self.assertEqual((status, res["site"]), (200, "a.localhost"))
+        self.assertEqual(self.request("GET", f"/api/site/health?folder={bench}&site=nope.localhost")[0], 400)
+
     def test_an_app_from_a_local_clone_is_linked_into_the_bench(self):
         from tests.test_projects import make_bench
         bench = make_bench(self.tmp / "home" / "b", sites=("a.localhost",))
