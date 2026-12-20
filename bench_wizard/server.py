@@ -903,6 +903,8 @@ class App:
             title = f"Switch {app} to {branch}" if branch else f"Update {app}"
             if backup:
                 rows.append(self._disk_row(folder, backup))
+        elif op == "clone-bench":
+            return self._plan_clone_bench(info, node, body)
         elif op == "clone-site":
             return self._plan_clone_site(info, node, body)
         elif op == "skip-patch":
@@ -930,6 +932,29 @@ class App:
         summary = dict(self._bench_summary(folder, info["version"], node), title=title, site=site or "", op=op)
         parallel = op == "backup"  # each site's backup is its own
         return self._hold(steps, self.checks.build_env(node), rows, summary, services, [], parallel=parallel)
+
+    def _plan_clone_bench(self, info, node, body):
+        src = info["folder"]
+        dst = os.path.abspath(os.path.expanduser(str(body.get("target") or "").strip()))
+        if not str(body.get("target") or "").strip():
+            raise ApiError(400, "give the new bench a folder")
+        python = existing_mod.own_profile(src, info["version"])["python"]
+        ports = self._new_bench_ports(dst)
+        steps = self._steps(planner.plan_clone_bench, src, dst, python, ports, node, bool(body.get("latest")))
+        ancestor = preflight_mod._existing_ancestor(dst)
+        size = snapshot._size(os.path.join(src, "apps"))
+        free = self.free_bytes(ancestor)
+        rows = [{"ok": not os.path.lexists(dst), "label": f"{dst} exists already" if os.path.lexists(dst)
+                 else f"The new bench folder {dst} does not exist yet"},
+                {"ok": os.access(ancestor, os.W_OK | os.X_OK), "label": f"{ancestor} can be written to"},
+                {"ok": free >= size + 2 * 1024 ** 3, "label": f"{free / 1024 ** 3:.1f} GB free for the copy "
+                                                             f"(its apps take {size / 1024 ** 3:.1f} GB, plus a new environment)"}]
+        found = shutil.which(f"python{python}", path=self.checks.build_env(node).get("PATH"))
+        rows.append({"ok": bool(found), "label": f"python{python} is available ({found})" if found
+                     else f"python{python}, which this bench runs on, was not found on PATH"})
+        summary = dict(self._bench_summary(dst, info["version"], node), op="clone-bench", existing=False,
+                       ports=ports, title=f"Clone {os.path.basename(src)}")
+        return self._hold(steps, dict(self.checks.build_env(node), **self._git_env()), rows, summary, [], [])
 
     def _plan_clone_site(self, info, node, body):
         """A copy of a site as a new site in this bench or another one on this machine."""

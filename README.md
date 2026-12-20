@@ -301,6 +301,19 @@ When a migrate fails, the run screen says **why**: the patch it was in (the last
 of failure, with what it usually means, and the error line itself. It recognises a missing column, a missing table,
 duplicate rows, a value too long for its column, and text where a number belongs.
 
+### Clone this bench
+
+**Clone bench…** on the bench page makes a second bench with the same apps, as Pilot's `clone-bench` does, to try a
+branch, an upgrade or a risky change while this bench stays as it is. bench copies the apps itself with
+`bench init NEW --clone-from THIS`:
+
+- **Apps as they are now** (`--clone-without-update`): each app's folder is copied as it is, with its branch and any
+  uncommitted work. Nothing is fetched, so it works offline.
+- **Each app's latest commit**: the copies are reset to their last commit and pulled from their remotes.
+
+The new bench gets its own Python environment on the same Python version, the next free ports, the same Node in
+`.nvmrc`, and a build. No site is copied; use **Clone** on a site's row to copy one into the new bench.
+
 ### When a migrate fails: skip the patch, or undo
 
 Pilot treats a migrate as something to recover from, not just retry. The wizard does the same:

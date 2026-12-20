@@ -881,7 +881,7 @@ function viewDone() {
 // The bench page: its sites, apps, backups and logs, read from the bench each time it opens.
 const freshBench = (folder) => ({ folder, d: null, busy: 'load', msg: '', note: '', sites: null, checked: false,
   branches: {}, localOnly: {}, pick: {}, appMigrate: true, up: { version: '', d: null, stash: false, scan: {}, claude: false }, report: null, cfg: null, drop: null, migBackup: true, fcDomain: '', fcUrl: 'https://cloud.frappe.io', fc: {},
-  undo: null, clone: null, log: { name: '', lines: [], offset: null, q: '', errors: false, follow: true } });
+  undo: null, clone: null, cloneBench: null, log: { name: '', lines: [], offset: null, q: '', errors: false, follow: true } });
 const ERROR_LINE = /\b(ERROR|CRITICAL|FATAL)\b|\[(error|crit|alert|emerg)\]|Traceback \(most recent call last\)|^\s*[\w.]*(Error|Exception)\b:/;
 const when = (t) => new Date(typeof t === 'number' ? t * 1000 : t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const size = (n) => (n >= 1024 ** 3 ? gb(n) : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
@@ -1115,6 +1115,17 @@ function viewBench() {
       <button class="btn sm" data-act="bp-up-check" ${busy ? 'disabled' : ''}>${icon('refresh', 18)}Check</button></div></div>
     ${upBody}${reportList(d, bp)}${upBody ? '' : `<p class="lead small" style="padding:0 16px 16px">Check finds each app's branch for the version you pick, from what its <span class="mono">pyproject.toml</span> says it supports, and whether this bench's Python can run it.</p>`}</section>` : '';
 
+  // Clone: a new bench with these apps, to try a branch or a change without touching this one
+  const cb = bp.cloneBench;
+  const cloneBench = `<section class="card"><div class="row"><h2>Clone this bench</h2><span class="lead small">A second bench with the same apps, on ports of its own</span></div>
+    ${cb ? `<div class="grid2">${field('New bench folder', 'bp.cloneBench.folder', { mono: true, value: cb.folder, hint: 'Must not exist yet' })}
+      <div role="radiogroup" aria-label="Which code">
+        ${radio('bp-cb-mode', 'current', !cb.latest, 'Apps as they are now', 'Each app copied with its branch and any uncommitted work. Works offline.')}
+        ${radio('bp-cb-mode', 'latest', cb.latest, 'Each app\'s latest commit', 'Copied, reset to its last commit and pulled from its remote: no local changes.')}</div></div>
+      <div class="acts"><button class="btn primary" data-act="bp-cb-go" ${busy ? 'disabled' : ''}>${icon('add', 18)}Clone bench</button><button class="btn" data-act="bp-cb-close">Cancel</button></div>
+      <p class="lead small">bench copies the apps with <span class="mono">bench init --clone-from</span>, gives the copy its own Python environment and the next free ports, the same Node, and builds. Sites are not copied: use <strong>Clone</strong> on a site to copy one into the new bench.</p>`
+    : `<p class="lead small">Try another branch, an upgrade or a risky change on a copy, and keep this bench as it is. <button class="btn sm" data-act="bp-cb-open" ${busy ? 'disabled' : ''}>${icon('add', 18)}Clone bench…</button></p>`}</section>`;
+
   // Backups: on disk, and Frappe Cloud's; any of them becomes a new site
   const backupRows = d.backups.map((b, i) => `<tr><td class="mono">${esc(b.site)}</td><td>${esc(when(b.when))}</td>
       <td><div class="chips">${[['db', 'Database'], ['public', 'Public files'], ['private', 'Private files']].filter(([k]) => b[k]).map(([, l]) => `<span class="chip">${l}</span>`).join('')}</div></td>
@@ -1161,7 +1172,7 @@ function viewBench() {
   const footer = `${back}<div class="right">${run === true ? `<button class="btn stop" data-act="bp-power" data-arg="stop" ${busy ? 'disabled' : ''}>${icon('stop', 18)}Stop</button>`
     : run === false ? `<button class="btn tonal" data-act="bp-power" data-arg="start" ${busy ? 'disabled' : ''}>${icon('play_arrow', 18)}Start</button>` : ''}
     <button class="btn" data-act="bp-refresh" ${bp.busy ? 'disabled' : ''}>${icon('refresh', 18)}Refresh</button></div>`;
-  return [head + sites + apps + upgrade + backups + logs, footer];
+  return [head + sites + apps + upgrade + cloneBench + backups + logs, footer];
 }
 
 const BENCH_ACTIONS = {
@@ -1239,6 +1250,10 @@ const BENCH_ACTIONS = {
     } catch (err) { if (bp.clone) { bp.clone.benches = [{ folder: bp.folder }]; render(); } }
   },
   'bp-clone-close': () => { S.bp.clone = null; render(); },
+  'bp-cb-open': () => { S.bp.cloneBench = { folder: S.bp.folder.replace(/\/+$/, '') + '-copy', latest: false }; render(); },
+  'bp-cb-close': () => { S.bp.cloneBench = null; render(); },
+  'bp-cb-mode': (arg) => { S.bp.cloneBench.latest = arg === 'latest'; render(); },
+  'bp-cb-go': () => benchRun({ op: 'clone-bench', target: S.bp.cloneBench.folder.trim(), latest: S.bp.cloneBench.latest }),
   'bp-clone-go': () => {
     const c = S.bp.clone;
     benchRun({ op: 'clone-site', site: c.site, new_site: c.name.trim(), target: c.target, admin_password: c.admin,

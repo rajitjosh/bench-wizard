@@ -658,6 +658,27 @@ class ServerTest(unittest.TestCase):
                                                           "patch": "erpnext.patches.v15_0.two"})
         self.assertEqual([s["id"] for s in plan["steps"]], ["skip-patch", "migrate"])
 
+    def test_clone_bench_copies_its_apps_into_a_new_bench_on_ports_of_its_own(self):
+        from tests.test_projects import make_bench
+        src = make_bench(self.tmp / "home" / "src", sites=())
+        (Path(src) / "env").mkdir(exist_ok=True)
+        (Path(src) / "env" / "pyvenv.cfg").write_text("version = 3.11.9\n")
+        dst = str(self.tmp / "home" / "src-copy")
+        status, plan = self.request("POST", "/api/plan", {"folder": src, "op": "clone-bench", "target": dst})
+        self.assertEqual(status, 200, plan)
+        steps = {s["id"]: s for s in plan["steps"]}
+        self.assertEqual(list(steps)[0], "init")
+        self.assertIn(f"bench init {dst} --clone-from {src} --python python3.11 --skip-assets --clone-without-update",
+                      steps["init"]["command"])
+        self.assertIn("build", steps)
+        self.assertEqual(plan["folder"], dst)
+        self.assertNotEqual(plan["ports"]["webserver_port"], 8000)  # make_bench's own
+        latest = self.request("POST", "/api/plan", {"folder": src, "op": "clone-bench", "target": dst, "latest": True})[1]
+        self.assertNotIn("--clone-without-update", latest["steps"][0]["command"])
+        exists = self.request("POST", "/api/plan", {"folder": src, "op": "clone-bench", "target": src})[1]
+        self.assertFalse(exists["ok"])
+        self.assertEqual(self.request("POST", "/api/plan", {"folder": src, "op": "clone-bench", "target": "dir with space"})[0], 400)
+
     def test_clone_site_into_a_bench_that_has_its_apps(self):
         from tests.test_projects import make_bench
         src = make_bench(self.tmp / "home" / "src", sites=("prod.localhost",))

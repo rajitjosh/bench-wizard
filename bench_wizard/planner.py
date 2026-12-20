@@ -165,6 +165,25 @@ def plan_clone_site(src_bench, src_site, dst_bench, dst_site, root_password, adm
     return steps
 
 
+def plan_clone_bench(src, dst, python, ports, node, latest=False):
+    """A new bench with the apps of `src`, as Pilot's clone-bench does, using bench's own `init --clone-from`: each app
+    is copied as it is, uncommitted work included, or with `latest` reset to its last commit and pulled from its
+    remote. Its own Python environment, ports of its own, the same Node, then a build. No sites: clone those after."""
+    if not os.path.isabs(dst) or any(ch.isspace() for ch in dst):
+        raise PlanError("the new bench folder must be an absolute path without spaces")
+    if not re.fullmatch(r"\d+\.\d+", python or ""):
+        raise PlanError(f"cannot use Python {python!r}")
+    init = ["bench", "init", dst, "--clone-from", src, "--python", f"python{python}", "--skip-assets"]
+    if not latest:
+        init.append("--clone-without-update")
+    steps = [Step("init", f"bench init, copying the apps of {os.path.basename(src)}", init, "/",
+                  cleanup=["rm", "-rf", dst], cleanup_required=True)]
+    steps += plan_ports(dst, ports)
+    if node:
+        steps.append(_nvmrc(node, dst))
+    return steps + [Step("build", "bench build", ["bench", "build"], dst)]
+
+
 def plan_skip_patch(folder, site, patch):
     """Mark the patch a migrate failed in as done, as Frappe 16's bypass-patch does (on every version), then migrate
     again. The patch is passed as a Python literal: `bench execute` evaluates --args."""
