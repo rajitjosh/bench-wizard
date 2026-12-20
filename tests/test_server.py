@@ -658,6 +658,35 @@ class ServerTest(unittest.TestCase):
                                                           "patch": "erpnext.patches.v15_0.two"})
         self.assertEqual([s["id"] for s in plan["steps"]], ["skip-patch", "migrate"])
 
+    def test_servers_are_listed_without_secrets_and_set_up_as_runs(self):
+        form = {"host": "203.0.113.10", "user": "ubuntu", "domain": "erp.example.com", "email": "ops@example.com",
+                "version": "version-15", "apps": ["erpnext"], "admin_password": "never-kept"}
+        self.assertEqual(self.request("GET", "/api/servers")[1]["servers"], [])
+        status, res = self.request("POST", "/api/servers/add", form)
+        self.assertEqual((status, res["added"]), (200, "ubuntu-203.0.113.10"))
+        kept = (self.tmp / "state" / "servers.json").read_text()
+        self.assertNotIn("never-kept", kept)
+        self.assertEqual(self.request("POST", "/api/servers/add", dict(form, domain="nope"))[0], 400)
+        self.request("POST", "/api/servers/add", dict(form, name="Prod"))  # the same server, changed: not a second
+        self.assertEqual([s["name"] for s in self.request("GET", "/api/servers")[1]["servers"]], ["Prod"])
+        self.app.probe_server = lambda server: {"ok": True, "host": server["host"]}
+        self.assertEqual(self.request("POST", "/api/servers/check", {"id": "ubuntu-203.0.113.10"})[1]["host"], "203.0.113.10")
+        status, plan = self.request("POST", "/api/servers/plan", {"id": "ubuntu-203.0.113.10", "op": "setup",
+                                                                  "admin_password": "s3cret-pass", "from": "site"})
+        self.assertEqual(status, 200, plan)
+        self.assertEqual([s["id"] for s in plan["steps"]], ["site", "production", "tls", "backups", "health"])
+        self.assertNotIn("s3cret", json.dumps(plan))
+        self.assertEqual((plan["folder"], plan["server"]), ("ssh://ubuntu@203.0.113.10", "ubuntu-203.0.113.10"))
+        self.assertTrue(any("security group" in n for n in plan["notices"]))
+        self.assertEqual(self.request("POST", "/api/servers/plan", {"id": "ubuntu-203.0.113.10", "op": "update"})[1]["title"],
+                         "Bench update, then restart on 203.0.113.10")
+        download = self.request("POST", "/api/servers/plan", {"id": "ubuntu-203.0.113.10", "op": "download"})[1]
+        self.assertIn(str(self.tmp / "home" / "bench-wizard-backups" / "erp.example.com"), download["steps"][1]["command"])
+        self.assertEqual(self.request("POST", "/api/servers/plan", {"id": "ubuntu-203.0.113.10", "op": "rm"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/servers/plan", {"id": "other", "op": "status"})[0], 404)
+        self.request("POST", "/api/servers/remove", {"id": "ubuntu-203.0.113.10"})
+        self.assertEqual(self.request("GET", "/api/servers")[1]["servers"], [])
+
     def test_site_health_is_read_even_on_a_bench_pilot_manages(self):
         from tests.test_projects import make_bench
         bench = make_bench(self.tmp / "home" / "b", sites=("a.localhost",))

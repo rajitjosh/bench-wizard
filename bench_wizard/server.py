@@ -19,7 +19,8 @@ from . import checks as checks_mod
 from concurrent.futures import ThreadPoolExecutor
 
 from . import compat as compat_mod, deps, desktop, existing as existing_mod, gitauth, planner, preflight as preflight_mod, projects
-from . import frappecloud, marketplace as market_mod, sites as sites_mod, snapshot, upgrade as upgrade_mod
+from . import frappecloud, marketplace as market_mod, servers as servers_mod, sites as sites_mod, snapshot
+from . import upgrade as upgrade_mod
 from .runner import Runner
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -48,6 +49,7 @@ class App:
         self.compat = compat  # do apps about to be added fit the bench's apps and their packages
         self.free_bytes = lambda path: shutil.disk_usage(path).free
         self.site_health = sites_mod.health
+        self.probe_server = servers_mod.probe
         self.state_root = state_root
         self.token = token or secrets.token_urlsafe(24)
         self.checks = checks
@@ -861,6 +863,69 @@ class App:
         except (sites_mod.SiteError, OSError, ValueError) as exc:
             raise ApiError(400, f"cannot read site_config.json: {exc}")
 
+    # ------------------------------------------------------------ production servers, over SSH
+    def get_servers(self, query, body):
+        return {"servers": servers_mod.load(self.state_root),
+                "download_dir": os.path.join(self.home, "bench-wizard-backups")}
+
+    def _server(self, sid):
+        found = [s for s in servers_mod.load(self.state_root) if s["id"] == sid]
+        if not found:
+            raise ApiError(404, "no such server; add it first")
+        return found[0]
+
+    def post_servers_add(self, query, body):
+        """Add a server to the list, or change one: what to reach it by and what it runs, never a password."""
+        try:
+            entry = servers_mod.clean(body, self.catalog["frappe_versions"], self.catalog["apps"])
+        except planner.PlanError as exc:
+            raise ApiError(400, str(exc))
+        listed = [s for s in servers_mod.load(self.state_root) if s["id"] != entry["id"]]
+        servers_mod.save(self.state_root, listed + [entry])
+        return dict(self.get_servers(query, body), added=entry["id"])
+
+    def post_servers_remove(self, query, body):
+        """Take a server off the list. The server itself is left as it is."""
+        sid = str(body.get("id", ""))
+        servers_mod.save(self.state_root, [s for s in servers_mod.load(self.state_root) if s["id"] != sid])
+        return self.get_servers(query, body)
+
+    def post_servers_check(self, query, body):
+        return self.probe_server(self._server(str(body.get("id", ""))))
+
+    def post_servers_plan(self, query, body):
+        """Plan setting a server up (from a phase on, for a retry) or one of the actions that look after it."""
+        server = self._server(str(body.get("id", "")))
+        op = str(body.get("op", ""))
+        try:
+            if op == "setup":
+                start = str(body.get("from") or "preflight")
+                if start not in servers_mod.SETUP:
+                    raise planner.PlanError(f"unknown step {start!r}")
+                phases = servers_mod.SETUP[servers_mod.SETUP.index(start):]
+                steps = servers_mod.plan_setup(server, str(body.get("admin_password") or ""), phases)
+                title = f"Set up {server['domain']} on {server['host']}"
+            elif op == "download":
+                into = os.path.join(self.home, "bench-wizard-backups", server["domain"])
+                steps = servers_mod.plan_download(server, into)
+                title = f"Download a backup of {server['domain']}"
+            else:
+                steps = servers_mod.plan_manage(server, op)
+                title = f"{servers_mod.TITLES[op][0].upper()}{servers_mod.TITLES[op][1:]} on {server['host']}"
+        except planner.PlanError as exc:
+            raise ApiError(400, str(exc))
+        profile = self._profile(server["version"])
+        summary = {"folder": f"ssh://{server['user']}@{server['host']}", "site": server["domain"],
+                   "version": server["version"], "version_title": profile["title"], "python": server["python"],
+                   "node": server["node"], "apps": [], "existing": True, "restore": None, "op": f"server-{op}",
+                   "title": title, "server": server["id"]}
+        rows = [{"ok": True, "label": f"Reaches {server['user']}@{server['host']} over SSH on port {server['port']}"}]
+        notices = []
+        if op == "setup" and "tls" in phases:
+            notices.append(f"HTTPS needs {server['domain']} to point at {server['host']} (a DNS A record) and ports 80 "
+                           "and 443 open to the internet: on AWS, in the instance's security group as well.")
+        return self._hold(steps, dict(os.environ), rows, summary, [], notices)
+
     def get_site_health(self, query, body):
         """The site's recent errors, failed scheduled jobs and running queries, read from its database."""
         info, _ = self._light_bench(query.get("folder"), change=False)
@@ -1262,6 +1327,11 @@ class App:
         ("POST", "/api/cloud/disconnect"): post_cloud_disconnect,
         ("POST", "/api/ports/allocate"): post_ports_allocate,
         ("GET", "/api/site/health"): get_site_health,
+        ("GET", "/api/servers"): get_servers,
+        ("POST", "/api/servers/add"): post_servers_add,
+        ("POST", "/api/servers/remove"): post_servers_remove,
+        ("POST", "/api/servers/check"): post_servers_check,
+        ("POST", "/api/servers/plan"): post_servers_plan,
         ("POST", "/api/bench/start"): post_bench_start,
         ("POST", "/api/bench/stop"): post_bench_stop,
         ("POST", "/api/site/port"): post_site_port,

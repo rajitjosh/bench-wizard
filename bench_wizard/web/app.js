@@ -175,7 +175,7 @@ function render() {
   if (index >= STEPS.findIndex(([id]) => id === S.resumeStep)) S.resumeStep = '';
   const locked = !!S.run;
   // On Projects or a bench page the steps show the setup left in progress, and lead back into it.
-  const away = !locked && (S.step === 'projects' || S.step === 'bench') && !!S.wizStep;
+  const away = !locked && (S.step === 'projects' || S.step === 'bench' || S.step === 'servers') && !!S.wizStep;
   const at = away ? STEPS.findIndex(([id]) => id === S.wizStep) : index;
   $('progress').style.width = at < 0 ? '0' : Math.round(((at + (S.step === 'done' ? 1 : 0.5)) / STEPS.length) * 100) + '%';
   $('steps').innerHTML = STEPS.map(([id, label], i) => {
@@ -193,7 +193,7 @@ function render() {
   $('rail-reset').innerHTML = !locked && index >= 0 && index < 4
     ? `<button class="btn sm" data-act="start-over" title="Clear every choice and go back to the Project step">${icon('restart_alt', 18)}Start over</button>` : '';
   paintRuns();
-  const wide = S.step === 'run' || S.step === 'projects' || S.step === 'bench';
+  const wide = S.step === 'run' || S.step === 'projects' || S.step === 'bench' || S.step === 'servers';
   $('view').className = 'col' + (wide ? ' wide' : '');
   $('footer').className = 'in2' + (wide ? ' wide' : '');
   const [view, footer] = VIEWS[S.step]();
@@ -836,6 +836,16 @@ function viewDone() {
       <section class="card"><h2>Sites</h2><div class="chips">${r.steps.map((st) => `<span class="chip">${esc(st.title.replace(/^migrate /, ''))} <span class="b">${duration(st.duration)}</span></span>`).join('')}</div></section>
       <section class="card"><h2>Start the bench</h2>${cmdline(`cd ${folder} && nvm use && bench start`)}</section>`, footer];
   }
+  if (s.server) {
+    const out = r.steps.map((st) => (S.logs[st.id] || []).filter((l) => !l.startsWith('$ ')).join('\n')).join('\n').trim();
+    const show = ['server-status', 'server-logs', 'server-health'].includes(s.op) || s.op === 'server-setup';
+    return [`<div class="hero"><div class="okc">${CHECK_BIG}</div>
+      <div><h1>${esc(s.title)}: done</h1><p><span class="mono">${esc(folder)}</span> in ${duration(total)}.</p></div></div>
+      ${s.op === 'server-setup' ? `<div class="note info">${INFO}<span><strong>${esc(s.site)} is live</strong> at <a href="https://${esc(s.site)}" target="_blank" rel="noopener" class="mono">https://${esc(s.site)}</a>. Log in as Administrator with the password you gave. The MariaDB root password is on the server in <span class="mono">/root/.bench-wizard/mariadb-root</span>, readable by root only.</span></div>` : ''}
+      ${s.op === 'server-download' ? `<div class="note info">${INFO}<span>The backup is in <span class="mono">${esc(tilde((S.srv && S.srv.download_dir) || '~/bench-wizard-backups'))}/${esc(s.site)}</span>. On a bench page here, Backups can restore it as a new site.</span></div>` : ''}
+      ${show && out ? `<section class="card"><h2>Output</h2><pre class="mono small" style="white-space:pre-wrap;max-height:28rem;overflow:auto">${esc(out.split('\n').slice(-400).join('\n'))}</pre></section>` : ''}`,
+    `<span class="lead small">Logs: <span class="mono">${esc(tilde(r.log_dir))}</span></span><div class="right"><button class="btn primary" data-act="bench-back">${icon('arrow_back', 18)}Back to servers</button></div>`];
+  }
   if (s.op) {
     return [`<div class="hero"><div class="okc">${CHECK_BIG}</div>
       <div><h1>${esc(s.title)}: done</h1><p><span class="mono">${esc(folder)}</span> in ${duration(total)}.</p></div></div>
@@ -887,7 +897,7 @@ const when = (t) => new Date(typeof t === 'number' ? t * 1000 : t).toLocaleStrin
 const size = (n) => (n >= 1024 ** 3 ? gb(n) : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 
 function openBench(folder) {
-  if (!S.run && S.step !== 'projects' && S.step !== 'bench') S.wizStep = S.step;
+  if (!S.run && !['projects', 'bench', 'servers'].includes(S.step)) S.wizStep = S.step;
   if (S.run) detachRun();
   S.bp = freshBench(folder);
   go('bench');
@@ -1206,9 +1216,11 @@ const BENCH_ACTIONS = {
   'bench-back': async () => {
     const id = S.run && S.run.run_id;
     const folder = S.run.summary.folder;
+    const server = S.run.summary.server;
     detachRun();
     try { await api('POST', '/api/run/dismiss', { run: id }); } catch (err) { /* a running run stays */ }
-    refreshRuns(); openBench(folder);
+    refreshRuns();
+    if (server) go('servers'); else openBench(folder);
   },
   'bp-refresh': () => { S.bp.note = ''; loadBenchPage(); },
   'bp-power': async (what) => {
@@ -1433,7 +1445,7 @@ const BENCH_ACTIONS = {
   },
 };
 
-const VIEWS = { project: viewProject, check: viewCheck, apps: viewApps, review: viewReview, run: viewRun, done: viewDone, projects: viewProjects, bench: viewBench };
+const VIEWS = { project: viewProject, check: viewCheck, apps: viewApps, review: viewReview, run: viewRun, done: viewDone, projects: viewProjects, bench: viewBench, servers: viewServers };
 
 // ---------------------------------------------------------------- actions
 function validateProject() {
@@ -1769,6 +1781,7 @@ function go(step) {
   if (step === 'review') buildPlan();
   if (step === 'apps') { pollExtension(); loadMarket(); }
   if (step === 'projects') loadProjects();
+  if (step === 'servers') loadServers();
   if (step === 'bench') loadBenchPage();
 }
 
@@ -1834,9 +1847,9 @@ const ACTIONS = {
     try { await api('POST', '/api/run/dismiss', { run: id }); } catch (err) { /* a running run stays */ }
     resetWizard(); S.step = 'project'; render(); refreshRuns();
   },
-  'open-run': (arg) => { if (!S.run && S.step !== 'projects' && S.step !== 'bench') S.wizStep = S.step; attachRun(arg); },
+  'open-run': (arg) => { if (!S.run && !['projects', 'bench', 'servers'].includes(S.step)) S.wizStep = S.step; attachRun(arg); },
   projects: () => {
-    if (S.run) detachRun(); else if (S.step !== 'projects' && S.step !== 'bench') S.wizStep = S.step;
+    if (S.run) detachRun(); else if (!['projects', 'bench', 'servers'].includes(S.step)) S.wizStep = S.step;
     go('projects');
   },
   'proj-migrate': (arg) => {
@@ -1916,6 +1929,135 @@ const ACTIONS = {
 };
 
 Object.assign(ACTIONS, BENCH_ACTIONS);
+
+// ---------------------------------------------------------------- production servers
+// Servers the wizard sets up over SSH, and the few actions that look after them. Each runs as a run of its own.
+const SETUP_PHASES = [['preflight', 'Check the server'], ['system', 'System packages, swap, security updates'], ['firewall', 'Firewall and fail2ban'],
+  ['user', 'The frappe user'], ['mariadb', 'MariaDB'], ['tools', 'uv, Python, bench, Node'], ['bench', 'Bench and apps'], ['site', 'The site'],
+  ['production', 'nginx and supervisor'], ['tls', 'HTTPS (Let\'s Encrypt)'], ['backups', 'Scheduled backups'], ['health', 'Check it answers']];
+const blankServer = () => ({ name: '', host: '', user: 'ubuntu', port: '22', key: '', domain: '', email: '', version: defaultVersion(), apps: [] });
+const defaultVersion = () => Object.keys(S.catalog.frappe_versions).find((v) => S.catalog.frappe_versions[v].default) || Object.keys(S.catalog.frappe_versions).pop();
+
+async function loadServers() {
+  S.srv = S.srv || { list: null, msg: '', form: null, check: {}, setup: null, busy: '' };
+  try { Object.assign(S.srv, await api('GET', '/api/servers'), { msg: S.srv.msg }); S.srv.list = S.srv.servers; }
+  catch (err) { S.srv.msg = err.message; S.srv.list = S.srv.list || []; }
+  if (S.step === 'servers') render();
+}
+
+async function serverRun(body, ask) {
+  if (ask && !confirm(ask)) return;
+  const v = S.srv;
+  v.busy = body.id; v.msg = ''; render();
+  try {
+    const plan = await api('POST', '/api/servers/plan', body);
+    if (!plan.ok) throw new Error(plan.checks.filter((c) => !c.ok).map((c) => c.label).join('; '));
+    const res = await api('POST', '/api/run', {});
+    v.busy = ''; v.setup = null;
+    attachRun(res.run_id); refreshRuns();
+  } catch (err) { v.msg = err.message; v.busy = ''; render(); }
+}
+
+function viewServers() {
+  const v = S.srv || {};
+  const head = `<div class="head"><h1>Servers</h1><p class="lead">Production servers you already have (AWS, DigitalOcean, Hetzner, your own), set up for Frappe over SSH from this machine, then looked after from here. Every step runs as <span class="mono">sudo</span> on the server through SSH; the wizard keeps no password, and nothing is installed on this machine.</p></div>`;
+  const footer = `<span class="lead small">${v.list ? v.list.length + (v.list.length === 1 ? ' server' : ' servers') : ''}</span><div class="right"><button class="btn" data-act="srv-new" ${v.form ? 'disabled' : ''}>${icon('add', 18)}Add a server</button></div>`;
+  if (!v.list) return [head + '<p class="lead"><span class="spin"></span> Reading the list…</p>', footer];
+  const f = v.form;
+  const versions = Object.entries(S.catalog.frappe_versions).filter(([, p]) => !p.existing_only);
+  const apps = f ? Object.entries(S.catalog.apps).filter(([n, a]) => n !== 'frappe' && !a.private && a.branches && a.branches[f.version]) : [];
+  const form = !f ? '' : `<section class="card"><h2>${f.editing ? 'Change' : 'Add'} a server</h2>
+    <div class="note">${INFO}<span><strong>Before you start:</strong> a fresh <strong>Ubuntu 22.04 or 24.04, or Debian 12</strong> server with 2 GB of memory or more (4 GB is better) and 20 GB of disk; an SSH login from this machine for a user that can <span class="mono">sudo</span> without a password (on AWS, <span class="mono">ubuntu</span> with the instance's key pair); the domain's DNS A record pointing at the server; and ports 22, 80 and 443 open (on AWS, in the security group).</span></div>
+    <div class="grid2">${field('Server address', 'srv.form.host', { mono: true, value: f.host, placeholder: '203.0.113.10 or ec2-…amazonaws.com' })}
+      ${field('Name', 'srv.form.name', { value: f.name, placeholder: 'Production', hint: 'For this list only' })}
+      ${field('SSH user', 'srv.form.user', { mono: true, value: f.user, hint: 'ubuntu on AWS Ubuntu, admin on Debian, root elsewhere' })}
+      ${field('SSH port', 'srv.form.port', { mono: true, value: f.port })}
+      ${field('SSH key file (optional)', 'srv.form.key', { mono: true, value: f.key, placeholder: '~/.ssh/my-aws-key.pem', hint: 'Empty: your SSH agent and ~/.ssh/config decide' })}
+      ${field('Site domain', 'srv.form.domain', { mono: true, value: f.domain, placeholder: 'erp.example.com', hint: 'Also the site\'s name; its DNS must point at the server for HTTPS' })}
+      ${field('Email for Let\'s Encrypt', 'srv.form.email', { value: f.email, hint: 'Warned there before a certificate would expire' })}
+      <label class="f"><span>Frappe version</span><select class="in" data-bind="srv.form.version">${versions.map(([id, p]) => `<option value="${esc(id)}" ${id === f.version ? 'selected' : ''}>${esc(p.title)} (Python ${esc(p.python)}, Node ${esc(p.node)})</option>`).join('')}</select></label></div>
+    <div class="f"><span>Apps</span><div class="chips">${apps.map(([n, a]) => `<label class="tog small"><input type="checkbox" data-act="srv-app" data-arg="${esc(n)}" ${f.apps.includes(n) ? 'checked' : ''}>${esc(a.title || n)} <span class="b">${esc(a.branches[f.version])}</span></label>`).join('') || '<span class="lead small">None in the catalog for this version</span>'}</div>
+      <span class="hint">Public apps from the catalog. A private app needs the server to have its own access to the repo; add it later on the server with bench get-app.</span></div>
+    <div class="acts"><button class="btn primary" data-act="srv-save">${icon('check', 18)}Save</button><button class="btn" data-act="srv-cancel">Cancel</button></div></section>`;
+  const cards = v.list.map((x) => {
+    const c = v.check[x.id];
+    const busy = v.busy === x.id;
+    const setup = v.setup && v.setup.id === x.id ? v.setup : null;
+    const versionTitle = (S.catalog.frappe_versions[x.version] || {}).title || x.version;
+    const act = (op, label, ic, ask) => `<button class="btn sm" data-act="srv-op" data-arg="${esc(x.id + '|' + op)}" ${busy ? 'disabled' : ''} ${ask ? `data-ask="${esc(ask)}"` : ''}>${icon(ic, 18)}${label}</button>`;
+    return `<section class="card"><div class="row"><h2>${esc(x.name)}</h2><span class="lead small mono">${esc(x.user)}@${esc(x.host)}${x.port !== 22 ? ':' + esc(x.port) : ''}</span>
+        <div class="right"><a class="btn sm" href="https://${esc(x.domain)}" target="_blank" rel="noopener">Open ${esc(x.domain)}</a></div></div>
+      <div class="chips"><span class="chip">${esc(versionTitle)}</span>${x.apps.map((a) => `<span class="chip">${esc(a.name)} <span class="b">${esc(a.branch)}</span></span>`).join('')}</div>
+      ${c ? (c.busy ? '<p class="lead small"><span class="spin"></span> Connecting…</p>' : c.ok
+        ? `<div class="note info">${INFO}<span>Connected: ${esc(c.os)}, ${(c.memory_mb / 1024).toFixed(1)} GB memory, ${esc(c.disk_free_gb)} GB free; passwordless sudo works.</span></div>`
+        : `<div class="note bad">${INFO}<span>${esc(c.error)}${c.sudo === false ? '. Give the user passwordless sudo, or connect as one that has it.' : '. Check the address, user, key and that port ' + esc(x.port) + ' is open.'}</span></div>`) : ''}
+      ${setup ? `<div class="grid2">${field('Administrator password for the new site', 'srv.setup.pw', { type: 'password', value: setup.pw, hint: '8 characters or more. Sent to the server on standard input, never on a command line or kept by the wizard. Not needed again if the site exists.' })}
+          <label class="f"><span>Start from</span><select class="in" data-bind="srv.setup.from">${SETUP_PHASES.map(([id, t]) => `<option value="${id}" ${id === setup.from ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select><span class="hint">Every step checks what is done and skips it, so running all again is safe</span></label></div>
+        <div class="acts"><button class="btn primary" data-act="srv-setup-go" ${busy ? 'disabled' : ''}>${icon('play_arrow', 18)}Set up the server</button><button class="btn" data-act="srv-setup-close">Cancel</button></div>
+        <p class="lead small">Twelve steps, about 20 to 40 minutes: check the server; update it, with swap and automatic security updates; a firewall that lets in only SSH, HTTP and HTTPS, and fail2ban; a <span class="mono">frappe</span> user; MariaDB with a root password made and kept on the server; uv, Python ${esc(x.python)}, bench, Node ${esc(x.node)}; the bench and its apps; the site; nginx and supervisor; HTTPS from Let's Encrypt that renews itself; a backup every 6 hours; and a check that it answers.</p>`
+      : `<div class="acts">
+        <button class="btn sm" data-act="srv-check" data-arg="${esc(x.id)}" ${busy ? 'disabled' : ''}>${icon('sync', 18)}Check connection</button>
+        <button class="btn sm primary" data-act="srv-setup" data-arg="${esc(x.id)}" ${busy ? 'disabled' : ''}>${icon('build', 18)}Set up…</button>
+        ${act('status', 'Status', 'info')}${act('logs', 'Error logs', 'info')}${act('backup', 'Back up now', 'storage')}
+        ${act('download', 'Download a backup', 'arrow_upward')}
+        ${act('restart', 'Restart', 'restart_alt', `Restart the bench's processes on ${x.host}? Requests are refused for a few seconds.`)}
+        ${act('update', 'Update', 'sync', `Run bench update on ${x.host}? It backs up each site, pulls every app's branch, migrates and builds, then restarts. The site is in maintenance mode meanwhile.`)}
+        ${act('renew', 'Renew HTTPS', 'refresh')}
+        <button class="btn sm" data-act="srv-edit" data-arg="${esc(x.id)}" ${busy ? 'disabled' : ''}>Change</button>
+        <button class="btn sm" data-act="srv-remove" data-arg="${esc(x.id)}" ${busy ? 'disabled' : ''}>${icon('close', 18)}Remove from list</button></div>`}
+      </section>`;
+  }).join('');
+  const empty = !v.list.length && !f ? `<section class="card"><p class="lead">No server yet. <strong>Add a server</strong> to set one up for Frappe: everything from system packages to HTTPS and backups, over SSH.</p></section>` : '';
+  const msg = v.msg ? `<div class="note bad">${INFO}<span>${esc(v.msg)}</span></div>` : '';
+  const foot = v.download_dir ? `<p class="lead small">Downloaded backups go to <span class="mono">${esc(tilde(v.download_dir))}/&lt;domain&gt;</span>; any of them can be restored as a site of a bench here (bench page, Backups).</p>` : '';
+  return [head + msg + form + cards + empty + foot, footer];
+}
+
+const SERVER_ACTIONS = {
+  servers: () => { if (S.run) detachRun(); else if (!['projects', 'bench', 'servers'].includes(S.step)) S.wizStep = S.step; go('servers'); },
+  'srv-new': () => { S.srv.form = blankServer(); S.srv.msg = ''; render(); },
+  'srv-cancel': () => { S.srv.form = null; render(); },
+  'srv-edit': (id) => {
+    const x = S.srv.list.find((s) => s.id === id);
+    S.srv.form = Object.assign(blankServer(), x, { port: String(x.port), apps: x.apps.map((a) => a.name), editing: true });
+    render();
+  },
+  'srv-app': (name) => {
+    const f = S.srv.form;
+    f.apps = f.apps.includes(name) ? f.apps.filter((a) => a !== name) : f.apps.concat(name);
+    render();
+  },
+  'srv-save': async () => {
+    try {
+      const res = await api('POST', '/api/servers/add', S.srv.form);
+      Object.assign(S.srv, { list: res.servers, form: null, msg: '' });
+      SERVER_ACTIONS['srv-check'](res.added);
+    } catch (err) { S.srv.msg = err.message; render(); }
+  },
+  'srv-remove': async (id) => {
+    const x = S.srv.list.find((s) => s.id === id);
+    if (!confirm(`Take ${x.name} off this list? The server and its sites stay as they are; add it again any time.`)) return;
+    try { S.srv.list = (await api('POST', '/api/servers/remove', { id })).servers; } catch (err) { S.srv.msg = err.message; }
+    render();
+  },
+  'srv-check': async (id) => {
+    S.srv.check[id] = { busy: true }; render();
+    try { S.srv.check[id] = await api('POST', '/api/servers/check', { id }); }
+    catch (err) { S.srv.check[id] = { ok: false, error: err.message }; }
+    render();
+  },
+  'srv-setup': (id) => { S.srv.setup = { id, pw: '', from: 'preflight' }; render(); },
+  'srv-setup-close': () => { S.srv.setup = null; render(); },
+  'srv-setup-go': () => {
+    const st = S.srv.setup;
+    serverRun({ id: st.id, op: 'setup', admin_password: st.pw, from: st.from });
+  },
+  'srv-op': (arg, el) => {
+    const i = arg.indexOf('|');
+    serverRun({ id: arg.slice(0, i), op: arg.slice(i + 1) }, el.dataset.ask);
+  },
+};
+Object.assign(ACTIONS, SERVER_ACTIONS);
 
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]');
@@ -2061,7 +2203,7 @@ function runLabel(s) {
 // Painted on its own, so polling never re-renders (and so never disturbs) the form being filled in.
 function paintRuns() {
   const el = $('runs');
-  const away = S.run || S.step === 'projects' || S.step === 'bench';
+  const away = S.run || S.step === 'projects' || S.step === 'bench' || S.step === 'servers';
   // A setup someone moved past its first step is worth a row of its own: "New setup" alone hid it.
   const draft = away && S.wizStep && (S.wizStep !== 'project' || S.reached > 0 || answers() !== blank);
   const step = draft && STEPS.find(([id]) => id === S.wizStep);
@@ -2070,6 +2212,8 @@ function paintRuns() {
       <span class="ic running">${ARROW}</span><span class="t"><span>Continue setup</span><small>${step ? esc(step[1]) : ''}${target ? ` · <span class="mono">${esc(target)}</span>` : ''}</small></span></button></div>` : '')
     + `<div class="rrow ${S.step === 'projects' || S.step === 'bench' ? 'current' : ''}"><button class="rbtn" data-act="projects">
       <span class="ic waiting">${icon('apps', 18)}</span><span class="t"><span>Projects</span><small>All benches, sites and ports</small></span></button></div>`
+    + `<div class="rrow ${S.step === 'servers' ? 'current' : ''}"><button class="rbtn" data-act="servers">
+      <span class="ic waiting">${icon('dns', 18)}</span><span class="t"><span>Servers</span><small>Production, over SSH</small></span></button></div>`
     + `<div class="rhead"><span>${S.runs.length ? 'Runs' : ''}</span>${away && !draft ? `<button class="btn sm" data-act="new-setup">${icon('add', 18)}New setup</button>` : ''}</div>`
     + S.runs.map((r) => `<div class="rrow ${S.run && S.run.run_id === r.run_id ? 'current' : ''}">
       <button class="rbtn" data-act="open-run" data-arg="${esc(r.run_id)}" title="${esc(r.summary.folder)}">

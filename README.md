@@ -26,6 +26,7 @@ Python 3.10+ standard library only. No build step, no dependencies.
 - [Projects: every bench on this machine](#projects-every-bench-on-this-machine)
 - [One bench up close: sites, apps, backups and logs](#one-bench-up-close-sites-apps-backups-and-logs)
 - [Several runs at once](#several-runs-at-once)
+- [Production servers over SSH (AWS and others)](#production-servers-over-ssh-aws-and-others)
 - [Browser extension: copy apps from a Frappe Cloud site](#browser-extension-copy-apps-from-a-frappe-cloud-site)
 - [Which GitHub account it uses](#which-github-account-it-uses)
 - [Catalog: your own apps and presets](#catalog-your-own-apps-and-presets)
@@ -49,6 +50,7 @@ Python 3.10+ standard library only. No build step, no dependencies.
 | **Keep apps up to date** | [Check for updates](#apps) shows how many commits each app is behind; **Update** or **Change branch** pulls, migrates and builds. Uncommitted work is stashed, never lost. |
 | **Upgrade to the next Frappe version** | [Upgrade](#upgrade) picks each app's branch for it from what the app says it supports, then upgrades the bench in place (new Python environment included) or starts a new bench with those apps. |
 | **Try a Marketplace app** | Pick a free app from the [Frappe Cloud Marketplace](#3-apps); the wizard finds its repository and the branch for your Frappe version. |
+| **Put a site in production** | [Servers](#production-servers-over-ssh-aws-and-others) sets up a server you already have (AWS, DigitalOcean, your own) over SSH: firewall, MariaDB, bench, site, nginx, HTTPS and backups; then status, update, restart, logs and backup downloads from one screen. |
 | **Work with private apps** | Paste a token-carrying HTTPS URL or choose an SSH host alias; the token is kept in memory only and scrubbed from logs. |
 
 ## Quick start
@@ -581,6 +583,65 @@ then goes on from there. A reload on Projects, a bench or a run reopens that pag
 Click a run to see its steps and log again; the × removes a finished run from the list. Two runs that work in the
 same bench folder are refused, so they cannot get in each other's way. Closing the window does not stop runs:
 reopen the wizard's URL to come back to them.
+
+## Production servers over SSH (AWS and others)
+
+**Servers** in the side rail sets up a production server you already have, from this machine, over SSH, and then
+looks after it. The wizard creates no cloud server and holds no cloud credentials: start an instance on AWS (or
+anywhere), give the wizard its address, and it does the rest.
+
+**What the server needs first**
+
+- A fresh **Ubuntu 22.04 or 24.04, or Debian 12**, with 2 GB of memory or more (4 GB is better) and 20 GB of disk.
+- An SSH login from this machine for a user that can `sudo` without a password. On AWS that is `ubuntu` (or `admin`
+  on Debian) with the instance's key pair; give the `.pem` file as the key, or leave the key empty to use your SSH
+  agent and `~/.ssh/config`. The server's host key is accepted the first time and checked every time after.
+- The site's domain, with a DNS A record pointing at the server, and ports 22, 80 and 443 open. On AWS the
+  instance's **security group** must allow 80 and 443 as well; the server's own firewall is set up by the wizard.
+- Public apps from the catalog. A private app needs the server to have its own access to the repo; add it there
+  later with `bench get-app`.
+
+**Set up** runs twelve steps, each a step of its own on the run screen, about 20 to 40 minutes in all:
+
+| Step | What it does |
+|---|---|
+| Check the server | OS, memory, disk, that ports 80 and 443 are free, and whether the domain points at the server. |
+| System | Updates the system, installs the build and runtime packages, Redis, nginx, supervisor and wkhtmltopdf with patched Qt, adds swap on a server without it, and turns on automatic security updates. |
+| Firewall | `ufw` lets in only SSH (on the port the wizard connects to), HTTP and HTTPS; `fail2ban` bans an address for an hour after 5 failed SSH logins. |
+| The frappe user | The user the bench runs as. |
+| MariaDB | utf8mb4, local connections only, memory sized to the server, anonymous users and the test database removed. A random root password is made **on the server** and kept in `/root/.bench-wizard/mariadb-root`, readable by root only. |
+| Tools | uv with the catalog's Python for the version, bench, nvm with its Node, and yarn, for the frappe user. |
+| Bench and apps | `bench init` on the version's branch, `bench get-app` for each app, `bench build`. |
+| The site | `bench new-site` with the apps, as the default site, with its `host_name` and the scheduler on. |
+| nginx and supervisor | `bench setup production`, with `dns_multitenant` on and sudoers for `bench restart`. |
+| HTTPS | A Let's Encrypt certificate (`certbot --nginx`), set on the site with `bench set-ssl-certificate` and `set-ssl-key`; certbot renews it and nginx reloads after. |
+| Scheduled backups | `bench setup backups`: every site every 6 hours. |
+| Check it answers | nginx, MariaDB, Redis and supervisor running, every bench process up, and `/api/method/ping` answering. |
+
+Every step checks what is done already and skips it, so a failed step can be retried from the run screen, and
+**Set up** can start again from any step (**Start from**).
+
+**Nothing secret leaves this machine on a command line or stays on it.** Each step is
+`ssh … sudo -n env DOMAIN=… bash -s -- STEP`, with the script ([`bench_wizard/prod/setup.sh`](bench_wizard/prod/setup.sh))
+sent on standard input; nothing is uploaded. The Administrator password you type goes ahead of the script on that
+same input, only to the site step, and reaches `bench new-site` through the bench's config for that one call. The
+list of servers (`servers.json` in the wizard's state folder) holds only addresses, users, key paths and what each
+server runs.
+
+**Looking after it**, from each server's card:
+
+| Action | What it does |
+|---|---|
+| **Check connection** | Logs in and reports the OS, memory, free disk, and whether passwordless sudo works. |
+| **Status** | Services, every bench process, whether the site answers, disk and memory, and app versions. |
+| **Error logs** | The latest lines of the web, worker and scheduler error logs and nginx's. |
+| **Back up now** | `bench --site all backup --with-files`. |
+| **Download a backup** | Backs up now, then copies that backup (database, files, private files, site config) to `~/bench-wizard-backups/<domain>`, ready to restore as a site of a bench here. |
+| **Restart** | Restarts the bench's processes and reloads nginx, then checks it answers. |
+| **Update** | `bench update --reset` (each site backed up first, apps pulled, migrate, build), then restart and check. |
+| **Renew HTTPS** | `certbot renew` now, rather than waiting for its timer. |
+
+**Remove from list** forgets a server here; the server itself is left as it is.
 
 ## Browser extension: copy apps from a Frappe Cloud site
 
