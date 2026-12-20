@@ -301,6 +301,23 @@ When a migrate fails, the run screen says **why**: the patch it was in (the last
 of failure, with what it usually means, and the error line itself. It recognises a missing column, a missing table,
 duplicate rows, a value too long for its column, and text where a number belongs.
 
+### Develop an app from your own clone
+
+**Develop an app…** on the bench page runs an app from a git clone you keep elsewhere (your editor, your branches,
+your commits), as Pilot's dev workspace does, without copying it into the bench:
+
+1. `apps/<app>` becomes a symbolic link to your folder, and the app is added to `sites/apps.txt`.
+2. It is installed into the bench's environment with `pip install --editable`, its Node packages are installed if it
+   has a `package.json`, and it is built.
+3. Each site you pick gets the app installed and developer mode on, so DocTypes you change in the desk are written
+   back into your clone.
+
+From then on `bench start` runs whatever is in your folder, committed or not. Review checks that the folder holds a
+Frappe app on a branch, that the bench has no app of that name yet, and whether the app's version ranges and
+packages fit the bench's other apps. The wizard never writes to your clone; to stop, uninstall the app from its sites
+and delete the link. A front end that imports packages from `frappe`'s `node_modules` (`frappe-ui` apps) may not
+resolve them through the link; if `bench build` says so, install them in your clone with `yarn`.
+
 ### Clone this bench
 
 **Clone bench…** on the bench page makes a second bench with the same apps, as Pilot's `clone-bench` does, to try a

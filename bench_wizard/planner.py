@@ -184,6 +184,38 @@ def plan_clone_bench(src, dst, python, ports, node, latest=False):
     return steps + [Step("build", "bench build", ["bench", "build"], dst)]
 
 
+APPS_TXT_ADD = 'grep -qx "$1" sites/apps.txt 2>/dev/null || { [ -s sites/apps.txt ] && [ -n "$(tail -c1 sites/apps.txt)" ] && echo >> sites/apps.txt; echo "$1" >> sites/apps.txt; }'
+APPS_TXT_DROP = 'grep -vx "$1" sites/apps.txt > sites/apps.txt.tmp; mv sites/apps.txt.tmp sites/apps.txt'
+
+
+def plan_link_app(folder, source, name, sites=(), node=False):
+    """Develop an app from your own clone of it: `apps/NAME` becomes a link to that folder, so an edit there is what
+    the bench runs, then it is installed into the bench's environment in editable mode, built, and installed on
+    `sites`. Nothing of the clone is copied or changed. Undone by removing the link and its apps.txt line."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", name or ""):
+        raise PlanError(f"cannot use the app name {name!r}")
+    if not os.path.isabs(source):
+        raise PlanError("give the app's folder as an absolute path")
+    link = os.path.join("apps", name)
+    steps = [Step("link", f"link apps/{name} to {source}", ["ln", "-s", source, link], folder,
+                  cleanup=["rm", "-f", link], cleanup_required=True),
+             Step("apps-txt", f"add {name} to sites/apps.txt", ["sh", "-c", APPS_TXT_ADD, "sh", name], folder,
+                  cleanup=["sh", "-c", APPS_TXT_DROP, "sh", name], cleanup_required=True),
+             Step("pip", f"install {name} into the bench's environment, editable",
+                  [os.path.join("env", "bin", "python"), "-m", "pip", "install", "--quiet", "--editable", link], folder)]
+    if node:
+        steps.append(Step("node", f"install {name}'s Node packages", ["bench", "setup", "requirements", "--node", name],
+                          folder))
+    steps.append(Step("build", f"build {name}", ["bench", "build", "--app", name], folder))
+    for site in sites:
+        site = _site_name(site)
+        steps.append(Step(f"install-{site}", f"install {name} on {site}", ["bench", "--site", site, "install-app", name],
+                          folder))
+        steps.append(Step(f"dev-{site}", f"developer mode on {site}",
+                          ["bench", "--site", site, "set-config", "developer_mode", "1"], folder))
+    return steps
+
+
 def plan_skip_patch(folder, site, patch):
     """Mark the patch a migrate failed in as done, as Frappe 16's bypass-patch does (on every version), then migrate
     again. The patch is passed as a Python literal: `bench execute` evaluates --args."""

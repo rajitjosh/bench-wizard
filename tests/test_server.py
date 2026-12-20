@@ -658,6 +658,27 @@ class ServerTest(unittest.TestCase):
                                                           "patch": "erpnext.patches.v15_0.two"})
         self.assertEqual([s["id"] for s in plan["steps"]], ["skip-patch", "migrate"])
 
+    def test_an_app_from_a_local_clone_is_linked_into_the_bench(self):
+        from tests.test_projects import make_bench
+        bench = make_bench(self.tmp / "home" / "b", sites=("a.localhost",))
+        clone = self.tmp / "code" / "my-app"
+        clone.mkdir(parents=True)
+        body = {"folder": bench, "op": "link-app", "source": str(clone), "sites": ["a.localhost"]}
+        self.assertIn("not a git clone", self.request("POST", "/api/plan", body)[1]["error"])
+        subprocess.run(["git", "init", "-q", "-b", "develop", str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "x"], check=True)
+        status, plan = self.request("POST", "/api/plan", body)
+        self.assertEqual(status, 200, plan)
+        self.assertEqual([s["id"] for s in plan["steps"]][:3], ["link", "apps-txt", "pip"])
+        self.assertIn(f"ln -s {clone.resolve()} apps/my_app", plan["steps"][0]["command"])
+        self.assertIn("on develop", plan["checks"][0]["label"])
+        self.assertTrue(any("will be a link" in n for n in plan["notices"]))
+        (Path(bench) / "apps" / "my_app").mkdir()
+        self.assertIn("already has apps/my_app", self.request("POST", "/api/plan", body)[1]["error"])
+        inside = dict(body, source=str(Path(bench) / "apps" / "frappe"))
+        self.assertIn("inside this bench", self.request("POST", "/api/plan", inside)[1]["error"])
+
     def test_clone_bench_copies_its_apps_into_a_new_bench_on_ports_of_its_own(self):
         from tests.test_projects import make_bench
         src = make_bench(self.tmp / "home" / "src", sites=())

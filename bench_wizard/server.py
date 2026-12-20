@@ -7,6 +7,7 @@ import queue
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -905,6 +906,8 @@ class App:
                 rows.append(self._disk_row(folder, backup))
         elif op == "clone-bench":
             return self._plan_clone_bench(info, node, body)
+        elif op == "link-app":
+            return self._plan_link_app(info, node, body)
         elif op == "clone-site":
             return self._plan_clone_site(info, node, body)
         elif op == "skip-patch":
@@ -955,6 +958,37 @@ class App:
         summary = dict(self._bench_summary(dst, info["version"], node), op="clone-bench", existing=False,
                        ports=ports, title=f"Clone {os.path.basename(src)}")
         return self._hold(steps, dict(self.checks.build_env(node), **self._git_env()), rows, summary, [], [])
+
+    def _plan_link_app(self, info, node, body):
+        """Develop an app from a clone of it on this machine, linked into the bench rather than copied."""
+        folder = info["folder"]
+        source = os.path.realpath(os.path.expanduser(str(body.get("source") or "").strip()))
+        if not str(body.get("source") or "").strip() or not os.path.isdir(source):
+            raise ApiError(400, "give the folder of your clone of the app")
+        if source == os.path.realpath(folder) or source.startswith(os.path.realpath(folder) + os.sep):
+            raise ApiError(400, "that folder is inside this bench; pick your own clone, outside it")
+        branch = subprocess.run(["git", "-C", source, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True,
+                                text=True, env=self._git_env()).stdout.strip()
+        if not branch or branch == "HEAD":
+            raise ApiError(400, f"{source} is not a git clone on a branch")
+        try:
+            app = self.inspect_app(source, branch, env=self._git_env(), scan=False)
+        except deps.InspectError as exc:
+            raise ApiError(400, f"cannot read the app in {source}: {exc}")
+        name = app.app_name
+        if os.path.lexists(os.path.join(folder, "apps", name)):
+            raise ApiError(400, f"this bench already has apps/{name}; remove it first, or use another bench")
+        sites = [self._site_of(info, s) for s in body.get("sites") or []]
+        steps = self._steps(planner.plan_link_app, folder, source, name, sites,
+                            os.path.exists(os.path.join(source, "package.json")))
+        rows = [{"ok": True, "label": f"{source} holds the app {name} ({app.app_title or name}), on {branch}"}]
+        notices = self.compat(folder, {name: app})
+        notices.append(f"apps/{name} will be a link to {source}: what you edit there is what this bench runs. "
+                       "Committed or not, nothing of your clone is copied or changed.")
+        summary = dict(self._bench_summary(folder, info["version"], node), op="link-app",
+                       title=f"Develop {name} in this bench", site=", ".join(sites))
+        services = planner.services({"folder": folder}, before=f"install-{sites[0]}") if sites else []
+        return self._hold(steps, self.checks.build_env(node), rows, summary, services, notices)
 
     def _plan_clone_site(self, info, node, body):
         """A copy of a site as a new site in this bench or another one on this machine."""

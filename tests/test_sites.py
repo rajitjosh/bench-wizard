@@ -255,6 +255,30 @@ class PlansTest(unittest.TestCase):
         with self.assertRaises(planner.PlanError):
             planner.plan_undo_migrate("/b", "a.localhost", snap, "")
 
+    def test_linking_an_app_points_the_bench_at_the_clone_and_can_be_undone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bench, clone = Path(tmp) / "b", Path(tmp) / "my_app"
+            (bench / "apps").mkdir(parents=True)
+            (bench / "sites").mkdir()
+            (bench / "sites" / "apps.txt").write_text("frappe\nerpnext")  # no newline at the end, as bench leaves it
+            (clone / "my_app").mkdir(parents=True)
+            steps = planner.plan_link_app(str(bench), str(clone), "my_app", ["a.localhost"], node=True)
+            self.assertEqual([s.id for s in steps], ["link", "apps-txt", "pip", "node", "build", "install-a.localhost",
+                                                     "dev-a.localhost"])
+            self.assertEqual(steps[2].argv[-2:], ["--editable", "apps/my_app"])
+            for step in steps[:2] + steps[1:2]:  # adding it twice leaves one line
+                subprocess.run(step.argv, cwd=step.cwd, check=True)
+            self.assertEqual(os.path.realpath(bench / "apps" / "my_app"), os.path.realpath(clone))
+            self.assertEqual((bench / "sites" / "apps.txt").read_text(), "frappe\nerpnext\nmy_app\n")
+            for step in reversed(steps[:2]):
+                subprocess.run(step.cleanup, cwd=step.cwd, check=True)
+            self.assertFalse(os.path.lexists(bench / "apps" / "my_app"))
+            self.assertTrue((clone / "my_app").is_dir())  # the clone itself is untouched
+            self.assertEqual((bench / "sites" / "apps.txt").read_text(), "frappe\nerpnext\n")
+        for bad in (("My-App", "/x"), ("my_app", "relative/path")):
+            with self.assertRaises(planner.PlanError):
+                planner.plan_link_app("/b", bad[1], bad[0])
+
     def test_skip_patch_marks_it_done_then_migrates_again(self):
         skip, migrate = planner.plan_skip_patch("/b", "a.localhost", "erpnext.patches.v15_0.two #2024-01-01")
         self.assertEqual(skip.argv[-3:], ["frappe.modules.patch_handler.update_patch_log", "--args",
