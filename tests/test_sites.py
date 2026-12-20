@@ -7,7 +7,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 
-from bench_wizard import frappecloud, planner, sites
+from bench_wizard import snapshot, frappecloud, planner, sites
 from tests.test_projects import make_bench
 
 
@@ -150,7 +150,9 @@ class SitesTest(unittest.TestCase):
                "Executing erpnext.patches.v15_0.two in a.localhost (_abc)\nTraceback (most recent call last):\n"
                "pymysql.err.OperationalError: (1054, \"Unknown column 'qty' in 'field list'\")\n")
         found = sites.diagnose(out)
-        self.assertEqual((found["patch"], found["kind"]), ("erpnext.patches.v15_0.two", "Missing column"))
+        self.assertEqual((found["patch"], found["site"], found["kind"]), ("erpnext.patches.v15_0.two", "a.localhost", "Missing column"))
+        dated = sites.diagnose("Executing erpnext.patches.v14_0.x #2023-05-01 in b.local (_b)\nValueError: x\n")
+        self.assertEqual((dated["patch"], dated["site"]), ("erpnext.patches.v14_0.x #2023-05-01", "b.local"))
         self.assertIn("Unknown column", found["error"])
         self.assertIsNone(sites.diagnose("Migrating a.localhost\nall good\n"))
 
@@ -184,12 +186,109 @@ class SitesTest(unittest.TestCase):
         self.assertIn("hd_ticket/hd_ticket.py:8", found["hint"])
 
 
+def fake_bench(root, write_backup=True):
+    """A bench with one site and a git app, and a `bench` on PATH that logs its arguments and makes backups."""
+    bench = root / "b"
+    (bench / "sites" / "a.localhost" / "private" / "backups").mkdir(parents=True)
+    (bench / "sites" / "a.localhost" / "site_config.json").write_text("{}")
+    app = bench / "apps" / "frappe"
+    app.mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(app), *a], check=True, capture_output=True)
+    git("init", "-q", "-b", "version-15")
+    (app / "x").write_text("1")
+    git("add", "x")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+    called = root / "called.txt"
+    (root / "bin").mkdir()
+    backup = ('if [ "$3" = backup ]; then d=sites/$2/private/backups; p=$d/20260101_000000-a_localhost; '
+              ': > $p-database.sql.gz; : > $p-files.tar; : > $p-private-files.tar; fi\n') if write_backup else ""
+    (root / "bin" / "bench").write_text(f'#!/bin/sh\necho "$*" >> {called}\n{backup}')
+    (root / "bin" / "bench").chmod(0o755)
+    called.write_text("")
+    return bench, called
+
+
 class PlansTest(unittest.TestCase):
-    def test_migrate_can_back_up_each_site_first_in_the_same_step(self):
-        steps = planner.plan_migrate({"folder": "/b", "sites": ["a.localhost"], "backup": True})
-        self.assertEqual(steps[0].argv[:2], ["sh", "-c"])
-        self.assertEqual(steps[0].argv[-1], "a.localhost")
-        self.assertIn("backup --with-files && bench", steps[0].argv[2])
+    def test_migrate_can_back_up_each_site_first_in_the_same_step_and_keep_that_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bench, called = fake_bench(Path(tmp))
+            step, = planner.plan_migrate({"folder": str(bench), "sites": ["a.localhost"], "backup": True})
+            self.assertEqual((step.id, step.argv[:2]), ("migrate-a.localhost", ["sh", "-c"]))
+            result = subprocess.run(step.argv, cwd=step.cwd, env=dict(os.environ, PATH=f"{tmp}/bin:{os.environ['PATH']}"),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(called.read_text().split("\n")[:2], ["--site a.localhost backup --with-files",
+                                                                   "--site a.localhost migrate"])
+            snap = snapshot.read(str(bench), "a.localhost")
+            self.assertTrue(snap["db"].endswith("-a_localhost-database.sql.gz"))
+            self.assertTrue(snap["public"].endswith("-files.tar"))
+            self.assertEqual(snap["apps"]["frappe"]["branch"], "version-15")
+            self.assertEqual(snap["moved"], [])
+
+    def test_a_migrate_is_not_started_when_its_backup_cannot_be_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bench, called = fake_bench(Path(tmp), write_backup=False)
+            step, = planner.plan_migrate({"folder": str(bench), "sites": ["a.localhost"], "backup": True})
+            result = subprocess.run(step.argv, cwd=step.cwd, env=dict(os.environ, PATH=f"{tmp}/bin:{os.environ['PATH']}"),
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not found", result.stderr)
+            self.assertNotIn("migrate", called.read_text())
+
+    def test_undo_restores_the_kept_backup_and_can_move_apps_back(self):
+        snap = {"db": "/b/sites/a.localhost/private/backups/x-database.sql.gz", "public": "/b/x-files.tar", "private": ""}
+        steps = planner.plan_undo_migrate("/b", "a.localhost", snap, "rootpw")
+        self.assertEqual([s.id for s in steps], ["restore", "clear-cache"])
+        self.assertEqual(steps[0].argv, ["bench", "--site", "a.localhost", "restore", snap["db"], "--db-root-password",
+                                         "rootpw", "--force", "--with-public-files", "/b/x-files.tar"])
+        self.assertNotIn("rootpw", steps[0].display())
+        back = planner.plan_undo_migrate("/b", "a.localhost", snap, "rootpw",
+                                         [{"name": "erpnext", "branch": "version-15", "commit": "a" * 40}])
+        self.assertEqual([s.id for s in back], ["revert-erpnext", "requirements", "restore", "clear-cache", "build"])
+        self.assertEqual(back[0].argv[-2:], ["version-15", "a" * 40])
+        self.assertIn("reset --keep", back[0].argv[2])
+        self.assertEqual(back[0].cwd, "/b/apps/erpnext")
+        for bad in ({"name": "erpnext", "branch": "version-15", "commit": "HEAD~1; rm"},
+                    {"name": "erpnext", "branch": "--orphan", "commit": "a" * 40}):
+            with self.assertRaises(planner.PlanError):
+                planner.plan_undo_migrate("/b", "a.localhost", snap, "rootpw", [bad])
+        with self.assertRaises(planner.PlanError):
+            planner.plan_undo_migrate("/b", "a.localhost", snap, "")
+
+    def test_skip_patch_marks_it_done_then_migrates_again(self):
+        skip, migrate = planner.plan_skip_patch("/b", "a.localhost", "erpnext.patches.v15_0.two #2024-01-01")
+        self.assertEqual(skip.argv[-3:], ["frappe.modules.patch_handler.update_patch_log", "--args",
+                                          "['erpnext.patches.v15_0.two #2024-01-01']"])
+        self.assertEqual(migrate.argv, ["bench", "--site", "a.localhost", "migrate"])
+        quoted = planner.plan_skip_patch("/b", "a.localhost", "execute:frappe.db.sql(\"x'y\")")[0].argv[-1]
+        import ast
+        self.assertEqual(ast.literal_eval(quoted), ["execute:frappe.db.sql(\"x'y\")"])  # a literal, whatever it holds
+        for bad in ("", "--help", "a\nb"):
+            with self.assertRaises(planner.PlanError):
+                planner.plan_skip_patch("/b", "a.localhost", bad)
+
+    def test_app_update_and_upgrade_keep_a_backup_of_each_site_first(self):
+        steps = planner.plan_app_update("/b", "erpnext", backup_sites=["a.localhost", "b.localhost"])
+        self.assertEqual([s.id for s in steps], ["backup-a.localhost", "backup-b.localhost", "pull", "requirements",
+                                                 "migrate", "build"])
+        self.assertIn(planner.SNAPSHOT, steps[0].argv)
+        self.assertEqual([s.id for s in planner.plan_app_update("/b", "erpnext", migrate=False, backup_sites=["a.localhost"])],
+                         ["pull", "requirements", "build"])  # nothing to undo without a migrate
+
+    def test_disk_check_counts_the_last_backup_or_the_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bench, _ = fake_bench(Path(tmp))
+            files = bench / "sites" / "a.localhost" / "public" / "files"
+            files.mkdir(parents=True)
+            (files / "big").write_bytes(b"x" * 1000)
+            self.assertEqual(snapshot.estimate(str(bench), ["a.localhost"]), snapshot.GUESS + 1000)
+            prefix = bench / "sites" / "a.localhost" / "private" / "backups" / "20260101-a"
+            (Path(str(prefix) + "-database.sql.gz")).write_bytes(b"x" * 300)
+            self.assertEqual(snapshot.estimate(str(bench), ["a.localhost"]), 300)
+            self.assertTrue(snapshot.disk_row(str(bench), ["a.localhost"], 10 * 1024 ** 3)["ok"])
+            row = snapshot.disk_row(str(bench), ["a.localhost"], 100 * 1024 ** 2)
+            self.assertFalse(row["ok"])
+            self.assertIn("Not enough disk", row["label"])
 
     def test_drop_hides_the_root_password_and_needs_one(self):
         step, = planner.plan_drop("/b", "a.localhost", "rootpw")

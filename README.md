@@ -301,6 +301,29 @@ When a migrate fails, the run screen says **why**: the patch it was in (the last
 of failure, with what it usually means, and the error line itself. It recognises a missing column, a missing table,
 duplicate rows, a value too long for its column, and text where a number belongs.
 
+### When a migrate fails: skip the patch, or undo
+
+Pilot treats a migrate as something to recover from, not just retry. The wizard does the same:
+
+- **Back up first** keeps each backup for Undo. Right after `bench --site … backup --with-files`, the wizard notes
+  that backup and the commit every app is on, in `sites/<site>/.bench-wizard/before-migrate.json`. If the backup
+  cannot be found, the migrate does not start. **Update** and **Change branch** on the bench page, and **Upgrade**, back
+  up every site this way before they pull, while **Back up first** is ticked.
+- **Room for the backups.** Before backing up, Review adds up each site's last backup (or its files and a guess for
+  its database) and refuses when the disk could not hold them with 0.5 GB left over.
+- **Skip this patch and migrate again.** When the failure names the patch and the site, the run screen offers to
+  record that patch as done in the site's Patch Log, as Frappe 16's `bench bypass-patch` does (the wizard does it with
+  `bench execute frappe.modules.patch_handler.update_patch_log` so Frappe 13 to 15 work too), then migrates again.
+  Only skip a patch you have checked: what it would have changed stays as it is.
+- **Undo last migrate.** A site with a kept backup has this button on the bench page. It restores the site's database
+  and files from that backup with `bench --site … restore --force`, and on request moves the apps that have moved
+  since back to their commits from then (`git checkout BRANCH` and `git reset --keep COMMIT`, which refuses rather
+  than lose uncommitted work; the newer commits stay on the remote), sets up requirements and builds. It needs the
+  MariaDB root password. The run screen's **Undo: restore from before…** opens that form.
+
+A bench whose upgrade also gave it a new Python environment still has the old one as `env-before-upgrade`; moving
+the apps back does not swap it back.
+
 ## Projects: every bench on this machine
 
 ![Projects: memory and disk left, every bench with its sites, ports and state, and Start, Migrate and Build buttons](screenshots/6-projects.png)

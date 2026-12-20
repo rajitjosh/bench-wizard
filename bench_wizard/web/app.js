@@ -749,10 +749,15 @@ function viewReview() {
 const ICON = { done: icon('check', 16), failed: icon('priority_high', 16), running: '<span class="spin"></span>' };
 
 // Why a migrate failed: the patch it was in and what such an error usually means.
-const diagnosis = (steps) => steps.filter((s) => s.state === 'failed' && s.diagnosis).map((s) => {
+// With the patch and site known, it offers to skip that patch, or to put the site back as it was before.
+const diagnosis = (steps, run) => steps.filter((s) => s.state === 'failed' && s.diagnosis).map((s) => {
   const d = s.diagnosis;
-  return `<div class="note bad diag">${INFO}<div><strong>${esc(s.title)}${d.kind ? ': ' + esc(d.kind) : ' failed'}</strong>${d.patch ? ` in the patch <span class="mono">${esc(d.patch)}</span>` : ''}.
-    ${d.hint ? esc(d.hint[0].toUpperCase() + d.hint.slice(1)) + '.' : ''}${d.error ? `<code class="mono">${esc(d.error)}</code>` : ''}</div></div>`;
+  const site = d.site || (s.id.startsWith('migrate-') ? s.id.slice(8) : '');
+  const acts = d.patch && site && run && run.state !== 'running' ? `<div class="acts">
+      <button class="btn sm" data-act="diag-skip" data-arg="${esc(site + '|' + d.patch)}" title="Records the patch as done in this site's Patch Log, as bench bypass-patch does, then migrates again">Skip this patch and migrate again</button>
+      <button class="btn sm" data-act="diag-undo" data-arg="${esc(site)}" title="Opens the bench page, where the site can be restored from the backup taken before the migrate">Undo: restore from before…</button></div>` : '';
+  return `<div class="note bad diag">${INFO}<div><strong>${esc(s.title)}${d.kind ? ': ' + esc(d.kind) : ' failed'}</strong>${d.patch ? ` in the patch <span class="mono">${esc(d.patch)}</span>${d.site ? ` on <span class="mono">${esc(d.site)}</span>` : ''}` : ''}.
+    ${d.hint ? esc(d.hint[0].toUpperCase() + d.hint.slice(1)) + '.' : ''}${d.error ? `<code class="mono">${esc(d.error)}</code>` : ''}${acts}</div></div>`;
 }).join('');
 
 function viewRun() {
@@ -800,7 +805,7 @@ function viewRun() {
     <div class="split"><div class="card flush list"><div class="loghead"><h2>Steps</h2></div>${list}</div>
       <div class="card flush logp"><div class="loghead"><span class="mono c">${esc(active.command)}</span>
         <label class="tog small"><input type="checkbox" data-check="follow" ${S.follow ? 'checked' : ''}>Follow output</label>
-        <button class="btn sm" data-act="copy" data-arg="log">Copy log</button></div><pre class="log" id="log"></pre></div></div>${fail}${diagnosis(steps)}`;
+        <button class="btn sm" data-act="copy" data-arg="log">Copy log</button></div><pre class="log" id="log"></pre></div></div>${fail}${diagnosis(steps, r)}`;
   const footer = `<span class="lead small">Logs: <span class="mono">${esc(tilde(r.log_dir))}</span></span><div class="right">
     ${r.state === 'running' ? '<button class="btn danger" data-act="cancel">Cancel run</button>' : ''}
     <button class="btn primary" data-act="finish" ${r.state === 'done' ? '' : 'disabled'}>Finish ${ARROW}</button></div>`;
@@ -876,7 +881,7 @@ function viewDone() {
 // The bench page: its sites, apps, backups and logs, read from the bench each time it opens.
 const freshBench = (folder) => ({ folder, d: null, busy: 'load', msg: '', note: '', sites: null, checked: false,
   branches: {}, localOnly: {}, pick: {}, appMigrate: true, up: { version: '', d: null, stash: false, scan: {}, claude: false }, report: null, cfg: null, drop: null, migBackup: true, fcDomain: '', fcUrl: 'https://cloud.frappe.io', fc: {},
-  log: { name: '', lines: [], offset: null, q: '', errors: false, follow: true } });
+  undo: null, log: { name: '', lines: [], offset: null, q: '', errors: false, follow: true } });
 const ERROR_LINE = /\b(ERROR|CRITICAL|FATAL)\b|\[(error|crit|alert|emerg)\]|Traceback \(most recent call last\)|^\s*[\w.]*(Error|Exception)\b:/;
 const when = (t) => new Date(typeof t === 'number' ? t * 1000 : t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const size = (n) => (n >= 1024 ** 3 ? gb(n) : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
@@ -892,7 +897,14 @@ async function loadBenchPage() {
   const bp = S.bp;
   bp.busy = 'load'; bp.msg = ''; render();
   try { bp.d = await api('GET', '/api/bench/detail?folder=' + encodeURIComponent(bp.folder)); } catch (err) { bp.msg = err.message; }
-  bp.busy = ''; render();
+  bp.busy = '';
+  if (bp.d && bp.openUndo) {
+    const site = bp.openUndo;
+    bp.openUndo = '';
+    if (bp.d.snapshots[site]) bp.undo = { site, pw: S.rootPw || '', apps: false };
+    else bp.msg = `${site} has no backup kept from before this migrate: Back up first was off, or the backup was deleted.`;
+  }
+  render();
   if (!bp.d) return;
   if (!bp.log.name && bp.d.logs.length) openLog(bp.d.logs[0].name);
   bp.d.cloud.forEach((domain) => cloudCheck(domain));
@@ -1008,6 +1020,12 @@ function viewBench() {
         <span class="hint">Secrets show as ******** and keep their value unless you replace them. The database login (<span class="mono">db_*</span>) and <span class="mono">encryption_key</span> cannot be changed here. Changes apply the next time the site loads its config.</span></label>
         ${bp.cfg.msg ? `<div class="note bad">${INFO}<span>${esc(bp.cfg.msg)}</span></div>` : ''}
         <div class="acts"><button class="btn sm primary" data-act="bp-config-save">${icon('check', 18)}Save</button><button class="btn sm" data-act="bp-config-close">Cancel</button></div></td></tr>`;
+    } else if (bp.undo && bp.undo.site === site) {
+      const snap = d.snapshots[site];
+      extra = `<tr class="xrow"><td colspan="3"><div class="note">${INFO}<span><strong>Undo the last migrate of ${esc(site)}?</strong> Its database and files are restored from <span class="mono">${esc(snap.backup)}</span>, the backup taken just before it (${esc(when(snap.when))}). Anything written to the site since is lost.</span></div>
+        ${snap.moved.length ? `<label class="tog small"><input type="checkbox" data-check="bp.undo.apps" ${bp.undo.apps ? 'checked' : ''}><span>Also move <span class="mono">${esc(snap.moved.join(', '))}</span> back to the commit${snap.moved.length === 1 ? '' : 's'} from before, then set up requirements and build. This changes the code of every site of this bench; the newer commits stay on the remote to pull again.</span></label>` : ''}
+        <div class="grid2 end">${field('MariaDB root password', 'bp.undo.pw', { type: 'password', value: bp.undo.pw })}
+        <div class="acts"><button class="btn sm danger" data-act="bp-undo-go" ${busy ? 'disabled' : ''}>Restore from before</button><button class="btn sm" data-act="bp-undo-close">Cancel</button></div></div></td></tr>`;
     } else if (bp.drop && bp.drop.site === site) {
       extra = `<tr class="xrow"><td colspan="3"><div class="note bad">${INFO}<span><strong>Drop ${esc(site)}?</strong> bench backs it up first and moves its folder to <span class="mono">archived_sites</span>; its database is deleted.</span></div>
         <div class="grid2 end">${field('MariaDB root password', 'bp.drop.pw', { type: 'password', value: bp.drop.pw })}
@@ -1021,6 +1039,7 @@ function viewBench() {
         <button class="btn sm" data-act="bp-port" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="${own ? 'Serve this site on the bench port only' : 'Serve this site on a port of its own too, so other devices on your network can open it by IP address'}">${icon(own ? 'close' : 'add', 18)}${own ? 'Remove own port' : 'Own port'}</button>
         <button class="btn sm" data-act="bp-backup" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('storage', 18)}Back up</button>
         <button class="btn sm" data-act="bp-config" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('build', 18)}Config</button>
+        ${d.snapshots[site] ? `<button class="btn sm" data-act="bp-undo" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="Restore the backup taken just before the last migrate (${esc(when(d.snapshots[site].when))})">${icon('refresh', 18)}Undo last migrate</button>` : ''}
         <button class="btn sm danger" data-act="bp-drop" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('close', 18)}Drop</button></td></tr>${extra}`;
   }).join('');
   const sites = `<section class="card flush"><div class="loghead"><h2>Sites</h2><div class="right">
@@ -1194,7 +1213,14 @@ const BENCH_ACTIONS = {
     render();
   },
   'bp-config-close': () => { S.bp.cfg = null; render(); },
-  'bp-drop': (site) => { S.bp.drop = { site, pw: S.rootPw || '' }; S.bp.cfg = null; render(); },
+  'bp-drop': (site) => { S.bp.drop = { site, pw: S.rootPw || '' }; S.bp.cfg = null; S.bp.undo = null; render(); },
+  'bp-undo': (site) => { S.bp.undo = { site, pw: S.rootPw || '', apps: false }; S.bp.cfg = null; S.bp.drop = null; render(); },
+  'bp-undo-close': () => { S.bp.undo = null; render(); },
+  'bp-undo-go': () => {
+    const u = S.bp.undo;
+    benchRun({ op: 'undo-migrate', site: u.site, root_password: u.pw, revert_apps: u.apps },
+      `Restore ${u.site} from the backup taken before its last migrate? Its current database and files are replaced.`);
+  },
   'bp-drop-close': () => { S.bp.drop = null; render(); },
   'bp-drop-go': () => benchRun({ op: 'drop', site: S.bp.drop.site, root_password: S.bp.drop.pw }),
   'bp-uninstall': (arg) => {
@@ -1210,7 +1236,9 @@ const BENCH_ACTIONS = {
     try { S.bp.d.apps = (await api('POST', '/api/bench/updates', { folder: S.bp.folder })).apps; S.bp.checked = true; } catch (err) { S.bp.msg = err.message; }
     S.bp.busy = ''; render();
   },
-  'bp-update': (app) => benchRun({ op: 'update-app', app }, `Pull ${app}'s new commits, then set up requirements, migrate every site of this bench and build ${app}?`),
+  'bp-update': (app) => benchRun({ op: 'update-app', app, backup: S.bp.migBackup },
+    `Pull ${app}'s new commits, then set up requirements, migrate every site of this bench and build ${app}?`
+    + (S.bp.migBackup ? ' Every site is backed up first, so the migrate can be undone from its row.' : ' The sites are not backed up first (Back up first is off).')),
   'bp-branches': async (app) => {
     S.bp.busy = 'branches'; render();
     try {
@@ -1226,12 +1254,30 @@ const BENCH_ACTIONS = {
     const { branch: current, changed } = S.bp.d.apps.find((a) => a.name === app);
     if (branch === current) { S.bp.msg = `${app} is on ${branch} already; use Check for updates to pull new commits.`; return render(); }
     const migrate = S.bp.appMigrate;
-    benchRun({ op: 'update-app', app, branch, stash: changed, migrate },
+    benchRun({ op: 'update-app', app, branch, stash: changed, migrate, backup: S.bp.migBackup },
       (changed ? `${app} has changes that are not committed. They will be stashed (git stash pop in apps/${app} brings them back). ` : '')
       + `Move ${app} from ${current} to ${branch}, then set up requirements${migrate ? ', migrate every site of this bench' : ''} and build ${app}?`
-      + (migrate ? ' Moving to another major version changes every site\'s data, and moving back does not undo it; back the sites up first.' : ''));
+      + (migrate ? (S.bp.migBackup ? ' Every site is backed up first; Undo last migrate on its row restores it.'
+        : ' Moving to another major version changes every site\'s data, and moving back does not undo it; Back up first is off.') : ''));
   },
   'bp-restore': (i) => restoreAsNewSite(Number(i)),
+  'diag-skip': async (arg) => {
+    const i = arg.indexOf('|');
+    const site = arg.slice(0, i), patch = arg.slice(i + 1);
+    if (!confirm(`Skip ${patch} on ${site}? It is recorded as done and never runs on this site, so whatever it would have changed stays as it is: only skip a patch you have checked is safe to leave out. Then the site is migrated again.`)) return;
+    const folder = S.run.summary.folder;
+    try {
+      await api('POST', '/api/plan', { folder, op: 'skip-patch', site, patch });
+      const res = await api('POST', '/api/run', {});
+      attachRun(res.run_id); refreshRuns();
+    } catch (err) { window.alert(err.message); }
+  },
+  'diag-undo': (site) => {
+    const folder = S.run.summary.folder;
+    if (S.run) detachRun();
+    S.bp = Object.assign(freshBench(folder), { openUndo: site });  // the form opens once the page has read the bench
+    go('bench');
+  },
   'bp-up-check': async () => {
     const up = S.bp.up;
     S.bp.busy = 'upgrade'; S.bp.msg = ''; up.d = null; up.stash = false; render();

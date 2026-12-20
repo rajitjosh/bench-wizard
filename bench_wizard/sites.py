@@ -253,15 +253,22 @@ FAILURES = [
 ]
 
 
+# Frappe prints `Executing {patch} in {site} ({db})` before each patch; a patch line may carry a "#date" suffix,
+# which is part of its name in the Patch Log.
+EXECUTING = re.compile(r"^\s*Executing (.+?) in (\S+) \([^)]*\)\s*$", re.M)
+
+
 def diagnose(output):
-    """{patch, kind, hint, error} for a failed migrate's output; None when the output names no patch or error."""
-    patches = re.findall(r"^\s*Executing (\S+) in ", output or "", re.M)
+    """{patch, site, kind, hint, error} for a failed migrate's output; None when the output names no patch or error.
+    `site` is the site the patch ran on, so a migrate of several sites still says which one stopped."""
+    executing = EXECUTING.findall(output or "")
+    patches = [p for p, _ in executing] or re.findall(r"^\s*Executing (\S+) in ", output or "", re.M)
     errors = re.findall(r"^\s*(?:[\w.]+\.)?\w*(?:Error|Exception)\b: ?.*$", output or "", re.M)
     kind, hint = next(((k, h) for k, h, sigs in FAILURES if any(s in (output or "") for s in sigs)), ("", ""))
     if not (patches or errors or kind):
         return None
-    return {"patch": patches[-1] if patches else "", "kind": kind, "hint": hint,
-            "error": errors[-1].strip()[:500] if errors else ""}
+    return {"patch": patches[-1] if patches else "", "site": executing[-1][1] if executing else "", "kind": kind,
+            "hint": hint, "error": errors[-1].strip()[:500] if errors else ""}
 
 
 def diagnose_install(output, app):

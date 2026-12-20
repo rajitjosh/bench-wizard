@@ -83,15 +83,29 @@ def _site_name(site):
     return site
 
 
+SNAPSHOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshot.py")
+# Back a site up, then note that backup and every app's commit, so the migrate after it can be undone (snapshot.py).
+BACKUP_KEPT = 's=$(date +%s); bench --site "$1" backup --with-files && "$2" "$3" record "$PWD" "$1" "$s"'
+
+
+def backup_kept(folder, site, then_migrate=False):
+    """Back `site` up and keep that backup for Undo; with `then_migrate`, migrate it in the same step."""
+    site = _site_name(site)
+    script = BACKUP_KEPT + (' && bench --site "$1" migrate' if then_migrate else "")
+    argv = ["sh", "-c", script, "sh", site, sys.executable, SNAPSHOT]
+    if then_migrate:
+        return Step(f"migrate-{site}", f"back up and migrate {site}", argv, folder)
+    return Step(f"backup-{site}", f"back up {site}", argv, folder)
+
+
 def plan_migrate(answers):
     """`bench migrate` for each site of an existing bench; the runner runs these side by side.
 
-    With `backup`, each site is backed up first, in the same step, so its migrate waits for its own backup.
+    With `backup`, each site is backed up first, in the same step, so its migrate waits for its own backup, and that
+    backup is kept for Undo.
     """
     if answers.get("backup"):
-        both = 'bench --site "$1" backup --with-files && bench --site "$1" migrate'
-        return [Step(f"migrate-{site}", f"back up and migrate {site}", ["sh", "-c", both, "sh", _site_name(site)],
-                     answers["folder"]) for site in answers["sites"]]
+        return [backup_kept(answers["folder"], site, then_migrate=True) for site in answers["sites"]]
     return [Step(f"migrate-{site}", f"migrate {site}", ["bench", "--site", _site_name(site), "migrate"],
                  answers["folder"]) for site in answers["sites"]]
 
@@ -118,6 +132,50 @@ def plan_uninstall(folder, site, app):
 def plan_reinstall(folder, site, app):
     """Finish an install-app that failed after Frappe had saved the app as installed: run it again with --force."""
     return [_install({"name": app, "force": True}, folder, site)]
+
+
+def plan_skip_patch(folder, site, patch):
+    """Mark the patch a migrate failed in as done, as Frappe 16's bypass-patch does (on every version), then migrate
+    again. The patch is passed as a Python literal: `bench execute` evaluates --args."""
+    site = _site_name(site)
+    if not patch or patch.startswith("-") or "\n" in patch or len(patch) > 300:
+        raise PlanError(f"cannot skip the patch {patch!r}")
+    return [Step("skip-patch", f"mark {patch} as done", ["bench", "--site", site, "execute",
+                                                          "frappe.modules.patch_handler.update_patch_log",
+                                                          "--args", repr([patch])], folder),
+            Step("migrate", f"migrate {site}", ["bench", "--site", site, "migrate"], folder)]
+
+
+COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
+def plan_undo_migrate(folder, site, snap, root_password, reverts=()):
+    """Put a site back as it was before a migrate: its database and files from the backup taken just before, and with
+    `reverts` ({"name", "branch", "commit"}) those apps back on the commits they were on, with git reset --keep,
+    which refuses rather than lose uncommitted work. The newer commits stay on the remote to pull again."""
+    site = _site_name(site)
+    if not root_password:
+        raise PlanError("the MariaDB root password is required to restore the database")
+    steps = []
+    for app in reverts:
+        name, branch, commit = _site_name(app["name"]), _branch_name(app["branch"]), app["commit"]
+        if not COMMIT.fullmatch(commit or ""):
+            raise PlanError(f"cannot go back to the commit {commit!r}")
+        steps.append(Step(f"revert-{name}", f"move {name} back to {branch} at {commit[:10]}",
+                          ["sh", "-c", 'git checkout -q "$1" -- && git reset --keep "$2"', "sh", branch, commit],
+                          os.path.join(folder, "apps", name)))
+    if reverts:
+        steps.append(Step("requirements", "bench setup requirements", ["bench", "setup", "requirements"], folder))
+    argv = ["bench", "--site", site, "restore", snap["db"], "--db-root-password", root_password, "--force"]
+    for flag, key in (("--with-public-files", "public"), ("--with-private-files", "private")):
+        if snap.get(key):
+            argv += [flag, snap[key]]
+    steps += [Step("restore", f"restore {site} from {os.path.basename(snap['db'])}", argv, folder,
+                   _secret_after(argv, "--db-root-password")),
+              Step("clear-cache", "clear-cache", ["bench", "--site", site, "clear-cache"], folder)]
+    if reverts:
+        steps.append(Step("build", "bench build", ["bench", "build"], folder))
+    return steps
 
 
 def _branch_name(branch):
@@ -152,11 +210,13 @@ def switch_steps(folder, app, branch, remote=None, stash=False):
     return steps
 
 
-def plan_app_update(folder, app, branch=None, remote=None, stash=False, migrate=True):
-    """Pull an app's new commits, or move it to another branch, then bring the bench up to it."""
+def plan_app_update(folder, app, branch=None, remote=None, stash=False, migrate=True, backup_sites=()):
+    """Pull an app's new commits, or move it to another branch, then bring the bench up to it. `backup_sites` are
+    backed up first, with the commits from before, so the migrate can be undone."""
     app = _site_name(app)
-    first = (switch_steps(folder, app, branch, remote, stash) if branch else
-             [Step("pull", f"pull {app}", ["bench", "update", "--pull", "--apps", app], folder)])
+    first = [backup_kept(folder, site) for site in backup_sites] if migrate else []
+    first += (switch_steps(folder, app, branch, remote, stash) if branch else
+              [Step("pull", f"pull {app}", ["bench", "update", "--pull", "--apps", app], folder)])
     return first + [Step("requirements", "bench setup requirements", ["bench", "setup", "requirements"], folder)] + (
         [Step("migrate", "migrate every site", ["bench", "--site", "all", "migrate"], folder)] if migrate else []) + [
         Step("build", f"build {app}", ["bench", "build", "--app", app], folder)]
@@ -165,8 +225,9 @@ def plan_app_update(folder, app, branch=None, remote=None, stash=False, migrate=
 def plan_bench_upgrade(folder, sites, moves, new_apps, python=None, node=None):
     """Move every app of a bench to another Frappe version, in place: back the sites up, switch the apps, give the
     bench a new Python environment if it needs one, add apps the new branches require, then requirements, migrate
-    and build. `moves` are {"name", "branch", "remote", "stash"}; `python` ("3.14") rebuilds env/ with it."""
-    steps = plan_backup(folder, sites)
+    and build. `moves` are {"name", "branch", "remote", "stash"}; `python` ("3.14") rebuilds env/ with it.
+    Each site's backup is kept with the commits from before, so the upgrade's migrate can be undone."""
+    steps = [backup_kept(folder, site) for site in sites]
     for move in moves:
         steps += switch_steps(folder, move["name"], move["branch"], move.get("remote"), move.get("stash"))
     if python:

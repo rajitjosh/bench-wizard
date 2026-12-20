@@ -18,7 +18,7 @@ from . import checks as checks_mod
 from concurrent.futures import ThreadPoolExecutor
 
 from . import compat as compat_mod, deps, desktop, existing as existing_mod, gitauth, planner, preflight as preflight_mod, projects
-from . import frappecloud, marketplace as market_mod, sites as sites_mod, upgrade as upgrade_mod
+from . import frappecloud, marketplace as market_mod, sites as sites_mod, snapshot, upgrade as upgrade_mod
 from .runner import Runner
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -45,6 +45,7 @@ class App:
         self.catalog = catalog
         self.catalog_paths = catalog_paths  # (shipped, the user's own) catalog.json, for saving presets
         self.compat = compat  # do apps about to be added fit the bench's apps and their packages
+        self.free_bytes = lambda path: shutil.disk_usage(path).free
         self.state_root = state_root
         self.token = token or secrets.token_urlsafe(24)
         self.checks = checks
@@ -436,8 +437,13 @@ class App:
         summary = dict(self._bench_summary(bench.folder, bench.version, node), site=", ".join(sites), migrate=sites,
                        title=f"Migrate {sites[0] if len(sites) == 1 else f'{len(sites)} sites'}")
         rows = [{"ok": True, "label": f"{len(sites)} site{'s' * (len(sites) != 1)} found in the bench"}]
+        if answers["backup"]:
+            rows.append(self._disk_row(bench.folder, sites))
         return self._hold(steps, self.checks.build_env(node), rows, summary,
                           planner.services(answers, before=steps[0].id), [], parallel=True)
+
+    def _disk_row(self, folder, sites):
+        return snapshot.disk_row(folder, sites, self.free_bytes(folder))
 
     def _bench_summary(self, folder, version, node):
         profile = self._profile(version)
@@ -656,8 +662,18 @@ class App:
         return dict(info, version_title=self._profile(info["version"])["title"], node=node,
                     running=None if used is None else folder in used, apps=sites_mod.apps(folder),
                     backups=sites_mod.backups(folder), logs=sites_mod.logs(folder),
-                    reports=upgrade_mod.reports(self.state_root, folder),
+                    reports=upgrade_mod.reports(self.state_root, folder), snapshots=self._snapshots(folder, info["sites"]),
                     cloud=sorted(self._cloud()), lan_ip=projects.lan_ip())
+
+    @staticmethod
+    def _snapshots(folder, sites):
+        """{site: {when, backup, moved}} for each site whose last migrate can be undone."""
+        found = {}
+        for site in sites:
+            snap = snapshot.read(folder, site)
+            if snap:
+                found[site] = {"when": snap.get("when"), "backup": os.path.basename(snap["db"]), "moved": snap["moved"]}
+        return found
 
     def post_bench_updates(self, query, body):
         """Fetch each app's remote branch, so the page can say how many commits each is behind."""
@@ -781,6 +797,8 @@ class App:
         env = dict(self.checks.build_env(check["node"]), **self._git_env())
         probe = preflight_mod.Probe()
         rows = [{"ok": True, "label": f"Every app has a branch for {check['title']}"}]
+        if info["sites"]:
+            rows.append(self._disk_row(folder, info["sites"]))
         if rebuild:
             exe = f"python{python['use']}"
             found = probe.tool_version([exe, "--version"], env)
@@ -854,6 +872,7 @@ class App:
         info, node = self._light_bench(body.get("folder"))
         folder, op = info["folder"], body.get("op")
         site, app = body.get("site"), body.get("app")
+        rows, services = [], []
         if op == "backup":
             sites = body.get("sites") or info["sites"]
             steps = self._steps(planner.plan_backup, folder, [self._site_of(info, s) for s in sites])
@@ -879,8 +898,19 @@ class App:
                     if not remote:
                         raise ApiError(400, f"{app} has no branch {branch} and no remote to fetch it from")
             migrate = body.get("migrate", True) is not False and bool(info["sites"])  # `--site all` fails on none
-            steps = self._steps(planner.plan_app_update, folder, app, branch, remote, stash, migrate)
+            backup = info["sites"] if migrate and body.get("backup") else []
+            steps = self._steps(planner.plan_app_update, folder, app, branch, remote, stash, migrate, backup)
             title = f"Switch {app} to {branch}" if branch else f"Update {app}"
+            if backup:
+                rows.append(self._disk_row(folder, backup))
+        elif op == "skip-patch":
+            steps = self._steps(planner.plan_skip_patch, folder, self._site_of(info, site), str(body.get("patch") or ""))
+            title = f"Skip a patch on {site}"
+            services = planner.services({"folder": folder}, before="skip-patch")
+        elif op == "undo-migrate":
+            steps = self._plan_undo(info, self._site_of(info, site), body)
+            title = f"Undo the last migrate of {site}"
+            services = planner.services({"folder": folder}, before="restore")
         elif op == "upgrade":
             return self._plan_upgrade(info, body)
         elif op == "upgrade-report":
@@ -897,7 +927,25 @@ class App:
             raise ApiError(400, f"unknown action: {op}")
         summary = dict(self._bench_summary(folder, info["version"], node), title=title, site=site or "", op=op)
         parallel = op == "backup"  # each site's backup is its own
-        return self._hold(steps, self.checks.build_env(node), [], summary, [], [], parallel=parallel)
+        return self._hold(steps, self.checks.build_env(node), rows, summary, services, [], parallel=parallel)
+
+    def _plan_undo(self, info, site, body):
+        """Restore a site from the backup kept before its last migrate, and on request move the apps that have moved
+        since back to their commits from then."""
+        folder = info["folder"]
+        snap = snapshot.read(folder, site)
+        if snap is None:
+            raise ApiError(409, f"{site} has no backup kept from before a migrate (or it was deleted)")
+        reverts = []
+        if body.get("revert_apps") and snap["moved"]:
+            if folder in (projects.usage([folder]) or {}):
+                raise ApiError(409, "the bench is running; stop it first, then move its apps back")
+            state = {a["name"]: a for a in sites_mod.apps(folder)}
+            dirty = [n for n in snap["moved"] if state.get(n, {}).get("changed")]
+            if dirty:
+                raise ApiError(409, f"{', '.join(dirty)}: changes that are not committed; commit or stash them first")
+            reverts = [dict(snap["apps"][n], name=n) for n in snap["moved"]]
+        return self._steps(planner.plan_undo_migrate, folder, site, snap, str(body.get("root_password") or ""), reverts)
 
     # -- Frappe Cloud backups --------------------------------------------
     def _cloud_path(self):

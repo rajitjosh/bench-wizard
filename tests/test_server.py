@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import threading
+import subprocess
 import time
 import types
 import unittest
@@ -629,6 +630,45 @@ class ServerTest(unittest.TestCase):
         status, res = self.request("POST", "/api/catalog/preset/delete", {"id": "acme-setup"})
         self.assertEqual(status, 200)
         self.assertNotIn("acme-setup", res["presets"])
+
+    def test_a_migrate_kept_from_before_can_be_undone_or_its_patch_skipped(self):
+        from bench_wizard import snapshot
+        from tests.test_sites import fake_bench
+        bench, _ = fake_bench(self.tmp)
+        folder = str(bench)
+        (bench / "apps" / "frappe" / "frappe").mkdir()
+        (bench / "apps" / "frappe" / "frappe" / "__init__.py").write_text('__version__ = "15.1.0"\n')
+        status, res = self.request("POST", "/api/plan", {"folder": folder, "op": "undo-migrate", "site": "a.localhost",
+                                                         "root_password": "pw"})
+        self.assertEqual(status, 409)  # nothing kept yet
+        self.assertEqual(self.request("GET", "/api/bench/detail?folder=" + folder)[1]["snapshots"], {})
+        backups = bench / "sites" / "a.localhost" / "private" / "backups"
+        (backups / "20260101-a-database.sql.gz").write_text("")
+        self.assertTrue(snapshot.record(folder, "a.localhost", 0))
+        subprocess.run(["git", "-C", str(bench / "apps" / "frappe"), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "commit", "-q", "--allow-empty", "-m", "pulled"], check=True)
+        snaps = self.request("GET", "/api/bench/detail?folder=" + folder)[1]["snapshots"]
+        self.assertEqual((list(snaps), snaps["a.localhost"]["moved"]), (["a.localhost"], ["frappe"]))
+        status, plan = self.request("POST", "/api/plan", {"folder": folder, "op": "undo-migrate", "site": "a.localhost",
+                                                          "root_password": "pw", "revert_apps": True})
+        self.assertEqual(status, 200, plan)
+        self.assertEqual([s["id"] for s in plan["steps"]], ["revert-frappe", "requirements", "restore", "clear-cache", "build"])
+        self.assertEqual(self.app.pending["services"][0]["before"], "restore")
+        status, plan = self.request("POST", "/api/plan", {"folder": folder, "op": "skip-patch", "site": "a.localhost",
+                                                          "patch": "erpnext.patches.v15_0.two"})
+        self.assertEqual([s["id"] for s in plan["steps"]], ["skip-patch", "migrate"])
+
+    def test_migrate_with_backups_first_checks_the_disk(self):
+        from tests.test_sites import fake_bench
+        bench, _ = fake_bench(self.tmp)
+        self.app.inspect_bench_fn = lambda folder, cat, env: BenchInfo(str(bench), "version-15", "18", ["frappe"],
+                                                                      {"a.localhost": {"apps": ["frappe"]}})
+        self.app.free_bytes = lambda path: 10 * 1024 ** 2
+        status, plan = self.request("POST", "/api/plan", {"migrate": True, "folder": str(bench), "sites": ["a.localhost"], "backup": True})
+        self.assertFalse(plan["ok"])
+        self.assertIn("Not enough disk", plan["checks"][-1]["label"])
+        status, plan = self.request("POST", "/api/plan", {"migrate": True, "folder": str(bench), "sites": ["a.localhost"]})
+        self.assertTrue(plan["ok"])  # no backups, nothing to fit
 
     def test_a_bench_pilot_manages_is_read_but_never_changed(self):
         from bench_wizard import projects
