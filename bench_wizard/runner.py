@@ -220,13 +220,20 @@ class Runner:
 
     def _exec(self, step, argv, cwd):
         try:
-            proc = subprocess.Popen(argv, cwd=cwd, env=self.env, stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen(argv, cwd=cwd, env=self.env,
+                                    stdin=subprocess.DEVNULL if step.input is None else subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                     errors="replace", bufsize=1, start_new_session=True)
         except OSError as exc:
             self._log(step, f"could not start {argv[0]}: {exc}")
             return False
         self._procs.add(proc)
+        if step.input is not None:
+            try:
+                proc.stdin.write(step.input)
+                proc.stdin.close()
+            except OSError:
+                pass  # it exited without reading: its output says why
         with proc.stdout:
             for line in proc.stdout:
                 self._log(step, line.rstrip("\n"))

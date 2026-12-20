@@ -881,7 +881,7 @@ function viewDone() {
 // The bench page: its sites, apps, backups and logs, read from the bench each time it opens.
 const freshBench = (folder) => ({ folder, d: null, busy: 'load', msg: '', note: '', sites: null, checked: false,
   branches: {}, localOnly: {}, pick: {}, appMigrate: true, up: { version: '', d: null, stash: false, scan: {}, claude: false }, report: null, cfg: null, drop: null, migBackup: true, fcDomain: '', fcUrl: 'https://cloud.frappe.io', fc: {},
-  undo: null, log: { name: '', lines: [], offset: null, q: '', errors: false, follow: true } });
+  undo: null, clone: null, log: { name: '', lines: [], offset: null, q: '', errors: false, follow: true } });
 const ERROR_LINE = /\b(ERROR|CRITICAL|FATAL)\b|\[(error|crit|alert|emerg)\]|Traceback \(most recent call last\)|^\s*[\w.]*(Error|Exception)\b:/;
 const when = (t) => new Date(typeof t === 'number' ? t * 1000 : t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const size = (n) => (n >= 1024 ** 3 ? gb(n) : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
@@ -1020,6 +1020,17 @@ function viewBench() {
         <span class="hint">Secrets show as ******** and keep their value unless you replace them. The database login (<span class="mono">db_*</span>) and <span class="mono">encryption_key</span> cannot be changed here. Changes apply the next time the site loads its config.</span></label>
         ${bp.cfg.msg ? `<div class="note bad">${INFO}<span>${esc(bp.cfg.msg)}</span></div>` : ''}
         <div class="acts"><button class="btn sm primary" data-act="bp-config-save">${icon('check', 18)}Save</button><button class="btn sm" data-act="bp-config-close">Cancel</button></div></td></tr>`;
+    } else if (bp.clone && bp.clone.site === site) {
+      const c = bp.clone;
+      const targets = c.benches ? c.benches : [{ folder: d.folder }];
+      extra = `<tr class="xrow"><td colspan="3"><p class="lead small"><strong>Copy ${esc(site)} into a new site.</strong> Its database is streamed straight into a new database with its own login, and its files are copied. The copy keeps the source's encryption key, starts with outgoing email muted and the scheduler paused, and gets the Administrator password you give it. A copy into another bench is migrated to that bench's code.</p>
+        <div class="grid2">${field('New site name', 'bp.clone.name', { mono: true, value: c.name, hint: 'Ends in .localhost to open in a browser without a hosts entry' })}
+        <label class="f"><span>Into the bench</span><select class="in" data-bind="bp.clone.target">${targets.map((b) => `<option value="${esc(b.folder)}" ${b.folder === c.target ? 'selected' : ''}>${esc(tilde(b.folder))}${b.folder === d.folder ? ' (this bench)' : ''}</option>`).join('')}</select>
+          <span class="hint">${c.benches ? 'The bench must have every app the site uses' : '<span class="spin"></span> Looking for other benches…'}</span></label>
+        ${field('Administrator password of the copy', 'bp.clone.admin', { type: 'password', value: c.admin })}
+        ${field('MariaDB root password', 'bp.clone.pw', { type: 'password', value: c.pw, hint: 'Creates the copy\'s database; passed to the copy on standard input, never on a command line' })}</div>
+        <label class="tog small"><input type="checkbox" data-check="bp.clone.sanitize" ${c.sanitize ? 'checked' : ''}>Also hold back queued email, incoming mail, webhooks and SMS or Slack alerts in the copy</label>
+        <div class="acts"><button class="btn sm primary" data-act="bp-clone-go" ${busy ? 'disabled' : ''}>${icon('add', 18)}Copy the site</button><button class="btn sm" data-act="bp-clone-close">Cancel</button></div></td></tr>`;
     } else if (bp.undo && bp.undo.site === site) {
       const snap = d.snapshots[site];
       extra = `<tr class="xrow"><td colspan="3"><div class="note">${INFO}<span><strong>Undo the last migrate of ${esc(site)}?</strong> Its database and files are restored from <span class="mono">${esc(snap.backup)}</span>, the backup taken just before it (${esc(when(snap.when))}). Anything written to the site since is lost.</span></div>
@@ -1039,6 +1050,7 @@ function viewBench() {
         <button class="btn sm" data-act="bp-port" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="${own ? 'Serve this site on the bench port only' : 'Serve this site on a port of its own too, so other devices on your network can open it by IP address'}">${icon(own ? 'close' : 'add', 18)}${own ? 'Remove own port' : 'Own port'}</button>
         <button class="btn sm" data-act="bp-backup" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('storage', 18)}Back up</button>
         <button class="btn sm" data-act="bp-config" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('build', 18)}Config</button>
+        <button class="btn sm" data-act="bp-clone" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="Copy this site into a new site, in this bench or another one">${icon('add', 18)}Clone</button>
         ${d.snapshots[site] ? `<button class="btn sm" data-act="bp-undo" data-arg="${esc(site)}" ${busy ? 'disabled' : ''} title="Restore the backup taken just before the last migrate (${esc(when(d.snapshots[site].when))})">${icon('refresh', 18)}Undo last migrate</button>` : ''}
         <button class="btn sm danger" data-act="bp-drop" data-arg="${esc(site)}" ${busy ? 'disabled' : ''}>${icon('close', 18)}Drop</button></td></tr>${extra}`;
   }).join('');
@@ -1129,7 +1141,7 @@ function viewBench() {
   const backups = `<section class="card flush"><div class="loghead"><h2>Backups</h2></div>
     ${backupRows ? `<div style="overflow-x:auto"><table class="tbl stack"><thead><tr><th>Site</th><th>Taken</th><th>Files</th><th>Size</th><th></th></tr></thead><tbody>${backupRows}</tbody></table></div>`
     : '<p class="lead small" style="padding:0 16px">No backups in this bench yet. Back up a site above to make one.</p>'}
-    <p class="lead small" style="padding:8px 16px 0">To copy a site, back it up, then restore that backup as a new site. The new site starts with outgoing email muted and the scheduler paused.</p>
+    <p class="lead small" style="padding:8px 16px 0">To copy a site as it is now, use <strong>Clone</strong> on its row. Any backup here can also become a new site; it starts with outgoing email muted and the scheduler paused.</p>
     <div class="fc"><h3>From Frappe Cloud</h3>
       <p class="lead small">Ask for access to a site on Frappe Cloud. Once its owner approves, its backups can be downloaded into this bench and restored here.</p>
       <div class="grid2">${field('Frappe Cloud site', 'bp.fcDomain', { mono: true, value: bp.fcDomain, placeholder: 'mysite.frappe.cloud' })}
@@ -1216,6 +1228,22 @@ const BENCH_ACTIONS = {
   'bp-drop': (site) => { S.bp.drop = { site, pw: S.rootPw || '' }; S.bp.cfg = null; S.bp.undo = null; render(); },
   'bp-undo': (site) => { S.bp.undo = { site, pw: S.rootPw || '', apps: false }; S.bp.cfg = null; S.bp.drop = null; render(); },
   'bp-undo-close': () => { S.bp.undo = null; render(); },
+  'bp-clone': async (site) => {
+    const bp = S.bp;
+    const name = site.replace(/^([^.]+)/, '$1-copy');
+    bp.clone = { site, name, target: bp.folder, admin: '', pw: S.rootPw || '', sanitize: true, benches: null };
+    bp.cfg = null; bp.drop = null; bp.undo = null; render();
+    try {
+      const all = (await api('GET', '/api/projects')).benches.filter((b) => !b.pilot);
+      if (bp.clone && bp.clone.site === site) { bp.clone.benches = all.sort((a, b) => (a.folder !== bp.folder) - (b.folder !== bp.folder)); render(); }
+    } catch (err) { if (bp.clone) { bp.clone.benches = [{ folder: bp.folder }]; render(); } }
+  },
+  'bp-clone-close': () => { S.bp.clone = null; render(); },
+  'bp-clone-go': () => {
+    const c = S.bp.clone;
+    benchRun({ op: 'clone-site', site: c.site, new_site: c.name.trim(), target: c.target, admin_password: c.admin,
+      root_password: c.pw, sanitize: c.sanitize });
+  },
   'bp-undo-go': () => {
     const u = S.bp.undo;
     benchRun({ op: 'undo-migrate', site: u.site, root_password: u.pw, revert_apps: u.apps },

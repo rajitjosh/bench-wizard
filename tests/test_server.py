@@ -658,6 +658,29 @@ class ServerTest(unittest.TestCase):
                                                           "patch": "erpnext.patches.v15_0.two"})
         self.assertEqual([s["id"] for s in plan["steps"]], ["skip-patch", "migrate"])
 
+    def test_clone_site_into_a_bench_that_has_its_apps(self):
+        from tests.test_projects import make_bench
+        src = make_bench(self.tmp / "home" / "src", sites=("prod.localhost",))
+        dst = make_bench(self.tmp / "home" / "dst", sites=())
+        self.app.inspect_bench_fn = lambda folder, cat, env: BenchInfo(src, "version-15", "18", ["frappe", "erpnext"],
+                                                                      {"prod.localhost": {"apps": ["frappe", "erpnext"]}})
+        body = {"folder": src, "op": "clone-site", "site": "prod.localhost", "new_site": "uat.localhost", "target": dst,
+                "admin_password": "admin", "root_password": "rootpw"}
+        status, res = self.request("POST", "/api/plan", body)
+        self.assertEqual(status, 400)
+        self.assertIn("does not have erpnext", res["error"])
+        (Path(dst) / "apps" / "erpnext").mkdir()
+        status, plan = self.request("POST", "/api/plan", body)
+        self.assertEqual(status, 200, plan)
+        self.assertEqual([s["id"] for s in plan["steps"]], ["clone-db", "clone-files", "sanitize", "migrate", "admin-password"])
+        self.assertEqual((plan["folder"], plan["site"]), (dst, "uat.localhost"))  # the run belongs to the bench written to
+        self.assertTrue(plan["ok"])
+        self.assertNotIn("rootpw", json.dumps(plan))
+        status, plan = self.request("POST", "/api/plan", dict(body, root_password="nope"))
+        self.assertFalse(plan["ok"])
+        status, res = self.request("POST", "/api/plan", dict(body, new_site="prod.localhost", target=src))
+        self.assertIn("exists already", res["error"])
+
     def test_migrate_with_backups_first_checks_the_disk(self):
         from tests.test_sites import fake_bench
         bench, _ = fake_bench(self.tmp)

@@ -37,6 +37,7 @@ class Step:
     cleanup_required: bool = False
     retry_argv: list = None
     cleanup_optin: bool = False  # its cleanup deletes data, so the Retry screen leaves it unticked
+    input: str = None  # written to the command's standard input (and its cleanup's): secrets kept off its arguments
 
     def display(self, argv=None, secret_args=None):
         """The command as a shell line, with secret arguments masked."""
@@ -132,6 +133,36 @@ def plan_uninstall(folder, site, app):
 def plan_reinstall(folder, site, app):
     """Finish an install-app that failed after Frappe had saved the app as installed: run it again with --force."""
     return [_install({"name": app, "force": True}, folder, site)]
+
+
+CLONE_SITE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clone_site.py")
+
+
+def plan_clone_site(src_bench, src_site, dst_bench, dst_site, root_password, admin_password, sanitize=True):
+    """Copy a site into a new one in `dst_bench` (which may be `src_bench`): a fresh database streamed from the source,
+    its files, the safety switches, then migrate when the code it lands on may differ, and a new Administrator
+    password. The root password goes on standard input, never on a command line."""
+    src_site, dst_site = _site_name(src_site), _site_name(dst_site)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", dst_site):
+        raise PlanError("site name may use lowercase letters, digits, dots and hyphens")
+    if not root_password:
+        raise PlanError("the MariaDB root password is required to create the copy's database")
+    if not admin_password or admin_password.startswith("-"):
+        raise PlanError('give the copy an Administrator password (not starting with "-")')
+    args = [src_bench, src_site, dst_bench, dst_site]
+    script = lambda what: [sys.executable, CLONE_SITE, what] + args
+    on_site = ["bench", "--site", dst_site]
+    steps = [Step("clone-db", f"copy the database of {src_site} into {dst_site}", script("db"), dst_bench,
+                  cleanup=script("undo"), cleanup_required=True, input=root_password + "\n"),
+             Step("clone-files", f"copy the files of {src_site}", script("files"), dst_bench)]
+    if sanitize:
+        steps.append(Step("sanitize", "hold back queued email, webhooks and alerts",
+                          on_site + ["mariadb", "-e", SANITIZE_SQL], dst_bench))
+    if os.path.realpath(src_bench) != os.path.realpath(dst_bench):  # other code: its schema may be newer
+        steps.append(Step("migrate", f"migrate {dst_site}", on_site + ["migrate"], dst_bench))
+    argv = on_site + ["set-admin-password", admin_password]
+    steps.append(Step("admin-password", "set Administrator password", argv, dst_bench, (len(argv) - 1,)))
+    return steps
 
 
 def plan_skip_patch(folder, site, patch):

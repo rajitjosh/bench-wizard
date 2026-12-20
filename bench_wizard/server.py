@@ -903,6 +903,8 @@ class App:
             title = f"Switch {app} to {branch}" if branch else f"Update {app}"
             if backup:
                 rows.append(self._disk_row(folder, backup))
+        elif op == "clone-site":
+            return self._plan_clone_site(info, node, body)
         elif op == "skip-patch":
             steps = self._steps(planner.plan_skip_patch, folder, self._site_of(info, site), str(body.get("patch") or ""))
             title = f"Skip a patch on {site}"
@@ -928,6 +930,38 @@ class App:
         summary = dict(self._bench_summary(folder, info["version"], node), title=title, site=site or "", op=op)
         parallel = op == "backup"  # each site's backup is its own
         return self._hold(steps, self.checks.build_env(node), rows, summary, services, [], parallel=parallel)
+
+    def _plan_clone_site(self, info, node, body):
+        """A copy of a site as a new site in this bench or another one on this machine."""
+        src = info["folder"]
+        site = self._site_of(info, body.get("site"))
+        target, _ = self._light_bench(body.get("target") or src)  # refused for a bench Pilot manages
+        dst = target["folder"]
+        new = str(body.get("new_site", "")).strip().lower()
+        if new in target["sites"] or os.path.lexists(os.path.join(dst, "sites", new or ".")):
+            raise ApiError(400, f"{new or 'that'} exists already in {dst}; pick a new site name")
+        installed = self._read_bench(src, change=False).sites.get(site, {})
+        if installed.get("apps") is None:
+            raise ApiError(400, f"cannot read the apps installed on {site}: {installed.get('error', 'unknown')}")
+        on_target = {n for n in os.listdir(os.path.join(dst, "apps")) if os.path.isdir(os.path.join(dst, "apps", n))}
+        missing = [a for a in installed["apps"] if a not in on_target]
+        if missing:
+            raise ApiError(400, f"{dst} does not have {', '.join(missing)}, which {site} uses; add "
+                                f"{'it' if len(missing) == 1 else 'them'} to that bench first, or clone the bench")
+        steps = self._steps(planner.plan_clone_site, src, site, dst, new, str(body.get("root_password") or ""),
+                            str(body.get("admin_password") or ""), body.get("sanitize", True) is not False)
+        _, tnode = self._light_bench(dst)
+        summary = dict(self._bench_summary(dst, target["version"], tnode), site=new, op="clone-site",
+                       title=f"Copy {site} to {new}")
+        free = self.free_bytes(dst)
+        need = snapshot.estimate(src, [site]) * 6  # the database grows several times over its compressed backup
+        rows = [{"ok": True, "label": f"{site} uses {', '.join(installed['apps'])}, all in "
+                                       f"{'this bench' if dst == src else dst}"},
+                {"ok": free >= need, "label": f"{free / 1024 ** 3:.1f} GB free for the copy (about {need / 1024 ** 3:.1f} GB)"}]
+        if not self.checks.verify_mariadb_root(str(body.get("root_password") or "")):
+            rows.append({"ok": False, "label": "MariaDB root password was not accepted"})
+        services = planner.services({"folder": dst}, before=steps[2].id if len(steps) > 2 else steps[-1].id)
+        return self._hold(steps, self.checks.build_env(tnode), rows, summary, services, [])
 
     def _plan_undo(self, info, site, body):
         """Restore a site from the backup kept before its last migrate, and on request move the apps that have moved
