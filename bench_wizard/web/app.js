@@ -494,9 +494,9 @@ function viewProjects() {
   const rows = shown.map((b) => {
     const e = S.portEdits[b.folder] || {};
     const site = S.projSite[b.folder] || '';
-    const busy = S.projBusy === b.folder;
+    const busy = S.projBusy === b.folder || !!b.pilot;  // a bench Pilot manages is only read here
     return `<tr><td><div class="bench"><span class="av ${b.running ? 'on' : ''}">${icon('dns')}</span><div class="nm"><button class="linkbtn mono" data-act="bench-open" data-arg="${esc(b.folder)}" title="Sites, apps, backups and logs of this bench">${esc(tilde(b.folder)).replace(/\//g, '/<wbr>')}</button>
-        <div class="sub">${esc(b.version_title)}${b.running ? `<span class="state-on"><i class="pip"></i>Running${b.rss ? ', ' + gb(b.rss) : ''}</span>` : ''}</div></div></div></td>
+        <div class="sub">${esc(b.version_title)}${b.pilot ? ` <span class="badge blue" title="Pilot runs this bench (it has a bench.toml); the wizard only reads it. Use pilot -b ${esc(b.pilot)} …">Pilot</span>` : ''}${b.running ? `<span class="state-on"><i class="pip"></i>Running${b.rss ? ', ' + gb(b.rss) : ''}</span>` : ''}</div></div></div></td>
       <td><select class="in sm" data-projsite="${esc(b.folder)}" aria-label="Site of ${esc(tilde(b.folder))}" ${b.sites.length ? '' : 'disabled'}>
         ${b.sites.length ? `<option value="">All sites (${b.sites.length})</option>` + b.sites.map((n) => `<option ${n === site ? 'selected' : ''}>${esc(n)}</option>`).join('') : '<option>no sites</option>'}</select></td>
       <td class="acts">${b.running ? `<button class="btn sm stop" data-act="proj-stop" data-arg="${esc(b.folder)}" ${busy ? 'disabled' : ''} title="Stop" aria-label="Stop">${icon('stop', 18)}<span class="lbl">Stop</span></button>`
@@ -507,7 +507,7 @@ function viewProjects() {
       ${PORT_COLS.map(([key]) => {
     const value = e[key] != null ? e[key] : b.ports[key];
     const cls = e[key] != null && e[key] !== b.ports[key] ? 'changed' : b.clashes.includes(b.ports[key]) ? 'bad' : '';
-    return `<td><input class="in sm port mono ${cls}" data-port="${esc(b.folder)}" data-key="${key}" value="${esc(value)}" inputmode="numeric" aria-label="${key} of ${esc(tilde(b.folder))}"></td>`;
+    return `<td><input class="in sm port mono ${cls}" data-port="${esc(b.folder)}" data-key="${key}" value="${esc(value)}" inputmode="numeric" aria-label="${key} of ${esc(tilde(b.folder))}" ${b.pilot ? 'disabled' : ''}></td>`;
   }).join('')}</tr>`;
   }).join('');
   const table = `<section class="card flush"><div class="loghead"><h2>Benches and ports</h2>
@@ -944,7 +944,7 @@ async function restoreAsNewSite(i) {
 function viewBench() {
   const bp = S.bp;
   const d = bp.d;
-  const busy = !!bp.busy;
+  const busy = !!bp.busy || !!(d && d.pilot);  // a bench Pilot manages is only read here
   const back = `<button class="btn" data-act="projects">${icon('arrow_back', 18)}Projects</button>`;
   if (!d) {
     return [`<div class="head"><h1>${esc(tilde(bp.folder))}</h1></div>
@@ -956,7 +956,8 @@ function viewBench() {
       ${run == null ? '' : run ? '<span class="badge green"><i class="pip"></i>Running</span>' : '<span class="badge">Stopped</span>'}</div>
     ${bp.msg ? `<div class="note bad">${INFO}<span style="white-space:pre-wrap">${esc(bp.msg)}</span>${bp.installNode
       ? ` <button class="btn sm tonal" data-act="bp-node" ${busy ? 'disabled' : ''}>${bp.busy === 'node' ? '<span class="spin"></span> Installing…' : `Install Node ${esc(bp.installNode)} and its Yarn`}</button>` : ''}</div>` : ''}
-    ${bp.note ? `<div class="note info">${INFO}<span>${esc(bp.note)}</span></div>` : ''}`;
+    ${bp.note ? `<div class="note info">${INFO}<span>${esc(bp.note)}</span></div>` : ''}
+    ${d.pilot ? `<div class="note info">${INFO}<span><strong>Pilot manages this bench.</strong> It has a <span class="mono">bench.toml</span>, so Pilot runs its processes and owns its config and ports. The wizard shows it here but changes nothing; use <span class="mono">pilot -b ${esc(d.pilot)} …</span> or Pilot's Admin UI.</span></div>` : ''}`;
 
   // Sites: open signed in, back up, edit config, drop; their apps, each removable
   const siteRows = d.sites.map((site) => {
@@ -1095,7 +1096,7 @@ function viewBench() {
 
   const footer = `${back}<div class="right">${run === true ? `<button class="btn stop" data-act="bp-power" data-arg="stop" ${busy ? 'disabled' : ''}>${icon('stop', 18)}Stop</button>`
     : run === false ? `<button class="btn tonal" data-act="bp-power" data-arg="start" ${busy ? 'disabled' : ''}>${icon('play_arrow', 18)}Start</button>` : ''}
-    <button class="btn" data-act="bp-refresh" ${busy ? 'disabled' : ''}>${icon('refresh', 18)}Refresh</button></div>`;
+    <button class="btn" data-act="bp-refresh" ${bp.busy ? 'disabled' : ''}>${icon('refresh', 18)}Refresh</button></div>`;
   return [head + sites + apps + upgrade + backups + logs, footer];
 }
 

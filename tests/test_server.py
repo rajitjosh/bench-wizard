@@ -599,6 +599,26 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("no Procfile", data["error"])
 
+    def test_a_bench_pilot_manages_is_read_but_never_changed(self):
+        from bench_wizard import projects
+        from tests.test_projects import make_bench
+        folder = make_bench(self.tmp / "home" / "pilot" / "benches" / "main", projects.slot(0))
+        other = make_bench(self.tmp / "home" / "other", projects.slot(0))
+        Path(folder, "bench.toml").write_text('[bench]\nname = "main"\n')
+        listed = {b["folder"]: b["pilot"] for b in self.request("GET", "/api/projects")[1]["benches"]}
+        self.assertEqual(listed, {folder: "main", other: None})
+        self.assertEqual(self.request("GET", "/api/bench/detail?folder=" + folder)[1]["pilot"], "main")
+        self.app.start_bench = self.app.stop_bench = lambda *a: self.fail("a Pilot bench was started or stopped")
+        for path, body in (("/api/bench/start", {}), ("/api/bench/stop", {}), ("/api/plan", {"build": True}),
+                           ("/api/plan", {"migrate": True, "sites": ["a.localhost"]}),
+                           ("/api/plan", {"op": "backup"}), ("/api/site/port", {"site": "a.localhost", "on": True}),
+                           ("/api/site/config", {"site": "a.localhost", "text": "{}"})):
+            status, data = self.request("POST", path, dict(body, folder=folder))
+            self.assertEqual(status, 409, path)
+            self.assertIn("pilot -b main", data["error"])
+        # the clash is the other bench's to fix: Pilot's keeps its ports
+        self.assertEqual(self.request("POST", "/api/ports/allocate", {})[1]["moves"], {other: projects.slot(1)})
+
     def test_stop_bench(self):
         from tests.test_projects import make_bench
         folder = make_bench(self.tmp / "home" / "bench")

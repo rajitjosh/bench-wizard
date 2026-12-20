@@ -169,7 +169,18 @@ class App:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "apps": info.apps, "frappe_major": info.frappe_major}
 
-    def _read_bench(self, folder):
+    @staticmethod
+    def _not_pilot(folder):
+        """Refuse to change a bench Frappe's Pilot manages: its processes, ports and config are Pilot's."""
+        name = projects.pilot_name(os.path.abspath(os.path.expanduser(str(folder or ""))))
+        if name:
+            raise ApiError(409, f"this bench is managed by Pilot (it has a bench.toml), so the wizard only reads it. "
+                                f"Change it with Pilot instead, for example: pilot -b {name} start, "
+                                f"pilot -b {name} frappe --site SITE migrate, or Pilot's Admin UI")
+
+    def _read_bench(self, folder, change=True):
+        if change:
+            self._not_pilot(folder)
         try:
             bench = self.inspect_bench_fn(folder, self.catalog, self.checks.build_env(""))
         except existing_mod.BenchError as exc:
@@ -183,7 +194,7 @@ class App:
         return bench
 
     def post_inspect_bench(self, query, body):
-        info = self._read_bench(body.get("folder", ""))
+        info = self._read_bench(body.get("folder", ""), change=False)
         return {"folder": info.folder, "version": info.version, "node": info.node, "apps": info.apps,
                 "sites": info.sites, "profile": self._profile(info.version)}
 
@@ -394,9 +405,12 @@ class App:
         return {"folder": folder, "site": "", "version": version, "version_title": profile["title"],
                 "python": profile["python"], "node": node, "apps": [], "existing": True, "restore": None}
 
-    def _light_bench(self, folder):
-        """A bench read from its files only, for steps that need no site details."""
+    def _light_bench(self, folder, change=True):
+        """A bench read from its files only, for steps that need no site details. `change`: the caller is about to
+        change the bench, which is refused for one Pilot manages."""
         folder = os.path.abspath(os.path.expanduser(str(folder or "")))
+        if change:
+            self._not_pilot(folder)
         if not projects.is_bench(folder):
             raise ApiError(400, f"{folder} is not a bench: apps/frappe or sites is missing")
         info = projects.bench_info(folder)
@@ -529,7 +543,8 @@ class App:
         """New ports for every bench that shares one with another; running benches keep theirs."""
         benches = self._benches()
         used = projects.usage([b["folder"] for b in benches]) or {}
-        order = sorted(benches, key=lambda b: b["folder"] not in used)  # stable: running first, then as found
+        # stable: benches Pilot manages first (their ports are Pilot's to change), then running ones, then as found
+        order = sorted(benches, key=lambda b: (not b.get("pilot"), b["folder"] not in used))
         taken = self._planned_ports(benches) + [(b["folder"], b["ports"]) for b in order]
         return {"moves": projects.allocate(taken, self.port_free)}
 
@@ -596,7 +611,7 @@ class App:
         return app
 
     def get_bench_detail(self, query, body):
-        info, node = self._light_bench(query.get("folder"))
+        info, node = self._light_bench(query.get("folder"), change=False)
         folder = info["folder"]
         used = projects.usage([folder])
         return dict(info, version_title=self._profile(info["version"])["title"], node=node,
@@ -607,11 +622,11 @@ class App:
 
     def post_bench_updates(self, query, body):
         """Fetch each app's remote branch, so the page can say how many commits each is behind."""
-        info, _ = self._light_bench(body.get("folder"))
+        info, _ = self._light_bench(body.get("folder"), change=False)
         return {"apps": sites_mod.apps(info["folder"], fetch=True)}
 
     def post_bench_branches(self, query, body):
-        info, _ = self._light_bench(body.get("folder"))
+        info, _ = self._light_bench(body.get("folder"), change=False)
         app = next((a for a in sites_mod.apps(info["folder"]) if a["name"] == self._app_of(info, body.get("app"))), None)
         local = sites_mod.local_branches(info["folder"], app["name"])
         remote, error = [], ""
@@ -686,7 +701,7 @@ class App:
         return self._hold(steps, dict(self.checks.build_env(node), **self._git_env()), rows, summary, [], [])
 
     def get_bench_report(self, query, body):
-        info, _ = self._light_bench(query.get("folder"))
+        info, _ = self._light_bench(query.get("folder"), change=False)
         version, app = query.get("version", ""), self._app_of(info, query.get("app"))
         self._profile(version)
         report = upgrade_mod.read_report(upgrade_mod.report_dir(self.state_root, info["folder"], version, app))
@@ -742,7 +757,7 @@ class App:
         return self._hold(steps, env, rows, summary, services, check["notices"])
 
     def get_bench_log(self, query, body):
-        info, _ = self._light_bench(query.get("folder"))
+        info, _ = self._light_bench(query.get("folder"), change=False)
         offset = query.get("offset", "")
         try:
             return sites_mod.read_log(info["folder"], query.get("name", ""), int(offset) if offset.isdigit() else None)
@@ -781,7 +796,7 @@ class App:
         return {"url": url, "started": started}
 
     def get_site_config(self, query, body):
-        info, _ = self._light_bench(query.get("folder"))
+        info, _ = self._light_bench(query.get("folder"), change=False)
         try:
             return {"text": sites_mod.read_config(info["folder"], self._site_of(info, query.get("site")))}
         except (sites_mod.SiteError, OSError, ValueError) as exc:

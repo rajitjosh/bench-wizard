@@ -317,6 +317,14 @@ table fits without scrolling sideways.
 
 ![Dark theme with the Running filter: only the benches that are running, with their Stop buttons](screenshots/10-dark-running.png)
 
+### Benches that Pilot manages
+
+A bench made by Frappe's [Pilot](https://github.com/frappe/pilot) has a `bench.toml`. Pilot runs that bench's
+processes and owns its config and ports, so the wizard lists it with a **Pilot** badge and opens its page, but never
+changes it. Start, Stop, Migrate, Build, port changes and every button on its page that changes something are refused,
+with the `pilot -b NAME …` command to use instead. **Auto-allocate ports** keeps a Pilot bench's ports and moves the
+other bench.
+
 ### Ports of its own for every bench
 
 `bench init` picks ports by looking only at sibling bench folders, so benches in different folders usually all get

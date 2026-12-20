@@ -32,6 +32,21 @@ def is_bench(folder):
             and os.path.isdir(os.path.join(folder, "sites")))
 
 
+def pilot_name(folder):
+    """The bench's name when Frappe's Pilot manages it (it keeps a bench.toml), else None.
+
+    Pilot runs such a bench with its own process manager and config, so `bench start`, a Procfile edit or
+    `bench migrate` from here would act behind its back."""
+    try:
+        with open(os.path.join(folder, "bench.toml")) as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    section = re.search(r"^\[bench\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
+    name = re.search(r"""^\s*name\s*=\s*["']([^"']+)["']""", section.group(1), re.M) if section else None
+    return name.group(1) if name else os.path.basename(os.path.normpath(folder))
+
+
 def discover(root, depth=3):
     """Bench folders at most `depth` folders below `root`; nothing inside a bench is searched."""
     found = []
@@ -90,7 +105,7 @@ def bench_info(folder):
     except OSError:
         sites = []
     return {"folder": folder, "version": f"version-{match.group(1)}" if match else "", "sites": sites,
-            "ports": read_ports(folder), "site_ports": site_ports(folder)}
+            "ports": read_ports(folder), "site_ports": site_ports(folder), "pilot": pilot_name(folder)}
 
 
 # A Procfile line that serves one site on a port of its own: `bench --site` pins Frappe's dev server to that

@@ -50,6 +50,15 @@ class ProjectsTest(unittest.TestCase):
         self.assertEqual(info["ports"], {"webserver_port": 8001, "socketio_port": 9000, "file_watcher_port": 6787,
                                          "redis_cache": 13001, "redis_queue": 11001})
 
+    def test_pilot_benches_are_told_apart_by_their_bench_toml(self):
+        plain = make_bench(self.home / "plain")
+        self.assertIsNone(projects.bench_info(plain)["pilot"])
+        managed = make_bench(self.home / "pilot" / "benches" / "main")
+        Path(managed, "bench.toml").write_text('[bench]\nname = "prod"\npython = "3.14"\n\n[[apps]]\nname = "frappe"\n')
+        self.assertEqual(projects.bench_info(managed)["pilot"], "prod")
+        Path(managed, "bench.toml").write_text('[[apps]]\nname = "frappe"\n')  # no [bench] name: its folder's
+        self.assertEqual(projects.pilot_name(managed), "main")
+
     def test_clashes_list_shared_ports_only(self):
         base, other = projects.slot(0), projects.slot(1)
         found = projects.clashes({"a": base, "b": dict(base, webserver_port=8005), "c": other})
