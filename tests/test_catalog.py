@@ -169,3 +169,42 @@ class LocalCatalogTest(unittest.TestCase):
         with self.assertRaises(catalog.CatalogError) as ctx:
             catalog.load(self.main, self.local)
         self.assertIn("local.json", str(ctx.exception))
+
+
+class PresetTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.local = Path(tmp.name) / "config" / "catalog.json"
+
+    def test_save_names_catalog_apps_and_adds_custom_ones_with_their_branch(self):
+        apps = [{"name": "frappe"}, {"name": "erpnext", "repo": "r", "branch": "version-15"},
+                {"name": "acme", "title": "Acme", "repo": "https://git.example.com/acme.git", "branch": "main"}]
+        pid = catalog.save_preset(good(), self.local, "Client A (HR)", "version-15", apps)
+        self.assertEqual(pid, "client-a-hr")
+        local = json.loads(self.local.read_text())
+        self.assertEqual(local["presets"][pid]["apps"], ["erpnext", "acme"])
+        self.assertEqual(local["apps"]["acme"]["branches"], {"version-15": "main"})
+        self.assertNotIn("erpnext", local["apps"])  # the shipped entry is used, not copied
+        # saved again for another version: the app keeps its branch for the first one
+        catalog.save_preset(good(), self.local, "Client A (HR)", "version-16",
+                            [{"name": "acme", "repo": "https://git.example.com/acme.git", "branch": "develop"}])
+        local = json.loads(self.local.read_text())
+        self.assertEqual(local["apps"]["acme"]["branches"], {"version-15": "main", "version-16": "develop"})
+        self.assertEqual(local["presets"][pid]["apps"], ["acme"])
+
+    def test_bad_presets_are_refused_and_only_saved_ones_can_be_removed(self):
+        with self.assertRaises(catalog.CatalogError):
+            catalog.save_preset(good(), self.local, "  ", "version-15", [])
+        with self.assertRaises(catalog.CatalogError):
+            catalog.save_preset(good(), self.local, "x", "version-99", [])
+        with self.assertRaises(catalog.CatalogError):
+            catalog.save_preset(good(), self.local, "x", "version-15", [{"name": "no repo"}])
+        with self.assertRaises(catalog.CatalogError):
+            catalog.save_preset(good(), self.local, "x", "version-15", [{"name": "acme"}])  # nothing to fetch it from
+        self.assertFalse(self.local.exists())
+        pid = catalog.save_preset(good(), self.local, "Mine", "version-15", [])
+        with self.assertRaises(catalog.CatalogError):
+            catalog.delete_preset(self.local, "plain")
+        catalog.delete_preset(self.local, pid)
+        self.assertEqual(json.loads(self.local.read_text())["presets"], {})

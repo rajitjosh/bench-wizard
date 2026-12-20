@@ -19,7 +19,7 @@ const S = {
   runs: [], pwFor: {}, benchMigrate: false, migrateSites: {},
   proj: null, projFilter: 'all', projBusy: '', projMsg: '', projNote: '', projSite: {}, portEdits: {}, addFolder: '',
   mpApps: null, mpQuery: '', mpBusy: false, mpMsg: '', mp: null, mpBranch: '', migrateBackup: true, bp: null, fx: null,
-  resumed: false, resumeStep: '',
+  resumed: false, resumeStep: '', presetTitle: '', presetMsg: '', presetBusy: false,
 };
 
 // Every answer as the page first had it, for "Start over"; what is not an answer (checks, runs, projects) is kept.
@@ -299,7 +299,8 @@ function viewProject() {
     ${modeCard()}
     <section class="card"><h2>Frappe version</h2><div class="grid2" role="radiogroup" aria-label="Frappe version">${versions}</div>
       <p class="lead small">Changing the version re-runs the system check and re-checks which presets and apps have a branch for it.</p></section>
-    <section class="card"><h2>Preset</h2><div class="grid3" role="radiogroup" aria-label="Preset">${presets}</div></section>
+    <section class="card"><h2>Preset</h2><div class="grid3" role="radiogroup" aria-label="Preset">${presets}</div>
+      ${ownPresets()}</section>
     <section class="card"><h2>Bench and site</h2><div class="grid2">
       ${field('Bench folder', 'folder', { mono: true, value: S.folder, hint: 'Must not exist yet' })}
       ${field('Site name', 'site', { mono: true, value: S.site, hint: 'Opens at http://localhost:8000 under bench start' })}
@@ -314,6 +315,14 @@ function viewProject() {
   const footer = `<div class="live" id="live">${liveSummary()}</div>
     <div class="right"><button class="btn primary" data-act="next">Continue to system check ${ARROW}</button></div>`;
   return [view, footer, p];
+}
+
+// Presets saved from the Apps step live in ~/.config/bench-wizard/catalog.json; only those can be removed here.
+function ownPresets() {
+  const own = Object.entries(S.catalog.presets).filter(([, p]) => p.local);
+  if (!own.length) return '<p class="lead small">Pick apps on the Apps step, then <strong>Save as preset</strong> to start from them next time.</p>';
+  return `<p class="lead small">Your presets, kept in <span class="mono">~/.config/bench-wizard/catalog.json</span>:</p>
+    <div class="chips">${own.map(([id, p]) => `<span class="chip">${esc(p.title)}<button class="chip-x" data-act="preset-delete" data-arg="${esc(id)}" aria-label="Remove the preset ${esc(p.title)}" title="Remove this preset; its apps stay in your catalog">${icon('close', 16)}</button></span>`).join('')}</div>`;
 }
 
 const liveSummary = () => `<span>Site <b class="mono">${esc(S.site)}</b></span><span>Folder <b class="mono">${esc(S.folder)}</b></span>
@@ -416,11 +425,35 @@ function viewApps() {
   const view = `<div class="head"><h1>Apps</h1><p class="lead">${intro}
     Selecting an app also selects what it requires. The install order is worked out from each app's own requirements on the next screen.</p>
     ${S.catalog.github_ssh_host ? `<p class="lead small">GitHub repositories are fetched with the SSH key of <span class="mono">${esc(S.catalog.github_ssh_host)}</span> from <span class="mono">~/.ssh/config</span>, set in <span class="mono">~/.config/bench-wizard/settings.json</span>.</p>` : ''}</div>
-    ${warn}<div class="grid2">${cards}${add}</div>${marketCard()}${extensionCard()}${importCard}`;
+    ${warn}<div class="grid2">${cards}${add}</div>${marketCard()}${extensionCard()}${importCard}${isExisting() ? '' : presetCard()}`;
   const footer = `<button class="btn" data-act="back">${BACK_LABEL}</button><div class="right">
     <span class="lead small">${names.length} app${names.length === 1 ? '' : 's'} selected: ${esc(names.join(', '))}</span>
     <button class="btn primary" data-act="next">Continue to review ${ARROW}</button></div>`;
   return [view, footer];
+}
+
+// The apps picked here, kept as a preset of the user's own catalog for the next bench.
+function presetCard() {
+  const custom = selectedApps().filter(([n, a]) => n !== 'frappe' && a.custom).map(([n]) => n);
+  return `<section class="card"><div class="row"><h2>Save as preset</h2><span class="lead small">Start the next bench from these apps</span></div>
+    <div class="grid2 end">${field('Preset name', 'presetTitle', { value: S.presetTitle, placeholder: 'Client A on ERPNext and HRMS' })}
+      <div class="acts"><button class="btn" data-act="preset-save" ${S.presetBusy ? 'disabled' : ''}>${S.presetBusy ? '<span class="spin"></span> Saving…' : icon('add', 18) + 'Save as preset'}</button></div></div>
+    <span class="hint">Saved in <span class="mono">~/.config/bench-wizard/catalog.json</span>, which stays on this machine. Catalog apps keep the catalog's branch${custom.length ? `; ${esc(custom.join(', '))} ${custom.length === 1 ? 'is' : 'are'} added to your catalog with ${custom.length === 1 ? 'its' : 'their'} branch for ${esc(profile().title)}` : ''}. A preset of the same name is replaced.</span>
+    ${S.presetMsg ? `<span class="${S.presetMsg.startsWith('Saved') ? 'okmsg' : 'err'}">${esc(S.presetMsg)}</span>` : ''}</section>`;
+}
+
+async function savePreset() {
+  const title = S.presetTitle.trim();
+  if (!title) { S.presetMsg = 'Give the preset a name'; return render(); }
+  const apps = selectedApps().filter(([n, a]) => n !== 'frappe' && !a.onBench)
+    .map(([name, a]) => ({ name, title: a.title, repo: a.repo, branch: a.branch }));
+  S.presetBusy = true; S.presetMsg = ''; render();
+  try {
+    const res = await api('POST', '/api/catalog/preset', { title, version: S.version, apps });
+    S.catalog = res; S.preset = res.preset; S.appsKey = '';  // the new preset is the one in use now
+    S.presetMsg = `Saved "${title}". It is listed under Preset on the Project step.`; S.presetTitle = '';
+  } catch (err) { S.presetMsg = err.message; }
+  S.presetBusy = false; render();
 }
 
 function marketCard() {
@@ -1709,6 +1742,16 @@ const ACTIONS = {
     S.errors = {};
     try { await api('POST', '/api/projects/add', { folder: S.addFolder.trim() }); S.addFolder = ''; loadProjects(); }
     catch (err) { S.errors = { addFolder: err.message[0].toUpperCase() + err.message.slice(1) }; render(); }
+  },
+  'preset-save': savePreset,
+  'preset-delete': async (id) => {
+    const p = S.catalog.presets[id];
+    if (!confirm(`Remove your preset "${p.title}"? The apps it named stay in your catalog.`)) return;
+    try {
+      S.catalog = await api('POST', '/api/catalog/preset/delete', { id });
+      if (S.preset === id) applyPreset(S.catalog.default_preset);
+    } catch (err) { window.alert(err.message); }
+    render();
   },
   'mp-lookup': lookupMarket,
   'mp-add': () => { S.custom = { repo: S.mp.repo, branch: S.mpBranch }; addCustom(); },

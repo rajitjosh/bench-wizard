@@ -94,7 +94,8 @@ def main():
     except catalog.CatalogError as exc:
         sys.exit(f"bench-wizard: {exc}")
     try:
-        app = server.App(data, STATE_ROOT, github_ssh_host=load_settings(SETTINGS).get("github_ssh_host"))
+        app = server.App(data, STATE_ROOT, github_ssh_host=load_settings(SETTINGS).get("github_ssh_host"),
+                         catalog_paths=(os.path.join(ROOT, "catalog.json"), LOCAL_CATALOG))
     except ValueError as exc:
         sys.exit(f"bench-wizard: {SETTINGS}: {exc}")
     httpd = server.listen(app, args.port)

@@ -605,6 +605,13 @@ it is merged on top, and its presets show a *Local* badge.
 
 An app with no branch for the chosen Frappe version shows *Not available* and cannot be selected.
 
+**Save as preset**, at the bottom of the Apps step, writes this file for you: it keeps the apps you picked as a
+preset with the name you give it. Apps the catalog has are only named and keep the catalog's branch; any other app
+(a custom repository, a Marketplace app) is added to your catalog with its branch for the Frappe version you are on,
+and keeps the branches it was saved with for other versions. A token in an app's URL is never written. Saving under a
+name that exists replaces that preset. Your presets are listed under **Preset** on the Project step, each with a
+button to remove it; the apps it named stay in your catalog.
+
 ## Appearance: colours, dark mode and backgrounds
 
 ![The Appearance panel: colour, light or dark mode, and a background](screenshots/9-appearance.png)

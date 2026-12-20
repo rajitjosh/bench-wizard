@@ -1,4 +1,6 @@
 import json
+import os
+import re
 from pathlib import Path
 
 from .graph import CycleError, toposort
@@ -100,3 +102,79 @@ def default_version(data):
 
 def default_preset(data):
     return _default(data["presets"], "preset")
+
+
+def _read_local(local_path):
+    if not Path(local_path).exists():
+        return {"apps": {}, "presets": {}}
+    local = _read(local_path)
+    if not isinstance(local, dict):
+        raise CatalogError(f"{local_path}: must be an object")
+    for section in ("apps", "presets"):
+        if not isinstance(local.get(section), dict):
+            local[section] = {}
+    return local
+
+
+def _write_local(local_path, local):
+    os.makedirs(os.path.dirname(os.path.abspath(local_path)), exist_ok=True)
+    tmp = f"{local_path}.new"
+    with open(tmp, "w") as fh:
+        json.dump(local, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, local_path)
+
+
+def preset_id(title):
+    """The id a preset's title gives it: "Client A (HR)" -> "client-a-hr"."""
+    slug = re.sub(r"[^a-z0-9]+", "-", str(title).lower()).strip("-")[:60]
+    if not slug:
+        raise CatalogError("give the preset a name")
+    return slug
+
+
+def save_preset(shipped, local_path, title, version, apps, description=""):
+    """Keep a selection of apps as a preset in the user's own catalog file; returns its id.
+
+    `apps` are {"name", "title", "repo", "branch"}. An app the shipped catalog has is only named, and keeps the
+    catalog's branch. Any other app is added to the user's catalog too, with its branch for `version`, so the preset
+    can find it; one saved before keeps its branches for other versions. A preset of the same name is replaced.
+    """
+    pid = preset_id(title)
+    if version not in shipped["frappe_versions"]:
+        raise CatalogError(f"unknown Frappe version: {version}")
+    local = _read_local(local_path)
+    names = []
+    for app in apps:
+        name = str(app.get("name") or "")
+        if not re.fullmatch(r"[a-z0-9_]+", name):
+            raise CatalogError(f"cannot save an app named {name!r}")
+        if name == "frappe" or name in names:
+            continue
+        names.append(name)
+        if name in shipped["apps"] and not shipped["apps"][name].get("local"):
+            continue
+        if not app.get("repo") or not app.get("branch"):
+            raise CatalogError(f"{name} has no repository and branch to save")
+        entry = local["apps"].get(name) if isinstance(local["apps"].get(name), dict) else {}
+        branches = dict(entry.get("branches") or {}, **{version: str(app["branch"])})
+        local["apps"][name] = {"title": str(app.get("title") or name), "description": entry.get("description", ""),
+                               "repo": str(app["repo"]), "branches": branches, "requires": [],
+                               "private": bool(entry.get("private"))}
+    local["presets"][pid] = {"title": str(title).strip(), "description": str(description or "").strip()
+                             or f"Saved from the wizard: {', '.join(names) or 'Frappe only'}.", "apps": names}
+    merged = json.loads(json.dumps(shipped))
+    for section in ("apps", "presets"):
+        merged[section].update(local[section])
+    validate(merged)  # nothing is written that would stop the wizard from starting
+    _write_local(local_path, local)
+    return pid
+
+
+def delete_preset(local_path, pid):
+    """Remove a preset saved in the user's catalog; shipped presets cannot be removed. Apps it named stay."""
+    local = _read_local(local_path)
+    if pid not in local["presets"]:
+        raise CatalogError("only presets you saved yourself can be removed")
+    del local["presets"][pid]
+    _write_local(local_path, local)

@@ -599,6 +599,23 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("no Procfile", data["error"])
 
+    def test_presets_are_saved_to_the_users_catalog_and_listed_at_once(self):
+        shipped, local = self.tmp / "shipped.json", self.tmp / "config" / "catalog.json"
+        shipped.write_text((ROOT / "catalog.json").read_text())
+        self.assertEqual(self.request("POST", "/api/catalog/preset", {"title": "x", "version": "version-15", "apps": []})[0], 409)
+        self.app.catalog_paths = (str(shipped), str(local))
+        apps = [{"name": "erpnext", "repo": "https://github.com/frappe/erpnext.git", "branch": "version-15"},
+                {"name": "acme", "title": "Acme", "repo": "https://user:secret@git.example.com/acme.git", "branch": "main"}]
+        status, res = self.request("POST", "/api/catalog/preset", {"title": "Acme setup", "version": "version-15", "apps": apps})
+        self.assertEqual((status, res["preset"]), (200, "acme-setup"))
+        self.assertEqual(res["presets"]["acme-setup"]["apps"], ["erpnext", "acme"])
+        self.assertEqual(self.request("GET", "/api/catalog")[1]["apps"]["acme"]["branches"], {"version-15": "main"})
+        self.assertNotIn("secret", local.read_text())  # the token stays in memory
+        self.assertEqual(self.request("POST", "/api/catalog/preset/delete", {"id": "plain-erpnext"})[0], 400)
+        status, res = self.request("POST", "/api/catalog/preset/delete", {"id": "acme-setup"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("acme-setup", res["presets"])
+
     def test_a_bench_pilot_manages_is_read_but_never_changed(self):
         from bench_wizard import projects
         from tests.test_projects import make_bench

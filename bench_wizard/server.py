@@ -41,8 +41,9 @@ class App:
                  preflight=preflight_mod.run, inspect_app=deps.inspect, inspect_backup=backup_mod.inspect,
                  reveal=desktop.reveal, github_ssh_host=None, inspect_bench=existing_mod.inspect, home=None,
                  market=market_mod, port_free=projects.port_free, resources=projects.resources,
-                 start_bench=projects.start, stop_bench=projects.stop):
+                 start_bench=projects.start, stop_bench=projects.stop, catalog_paths=None):
         self.catalog = catalog
+        self.catalog_paths = catalog_paths  # (shipped, the user's own) catalog.json, for saving presets
         self.state_root = state_root
         self.token = token or secrets.token_urlsafe(24)
         self.checks = checks
@@ -101,6 +102,41 @@ class App:
             "wizard_dir": os.path.dirname(os.path.dirname(WEB_DIR)),
             "github_ssh_host": self.github_ssh_host,
         }
+
+    def _catalog_files(self):
+        if not self.catalog_paths:
+            raise ApiError(409, "this wizard was started without a catalog file to save presets in")
+        return self.catalog_paths
+
+    def _reload_catalog(self):
+        shipped, local = self._catalog_files()
+        learned = {k: v for k, v in self.catalog["frappe_versions"].items() if v.get("existing_only")}
+        self.catalog = catalog_mod.load(shipped, local)
+        self.catalog["frappe_versions"].update(learned)  # versions read from benches stay known
+        return self.get_catalog({}, {})
+
+    def post_preset_save(self, query, body):
+        """Keep the apps picked on the Apps step as a preset of the user's own catalog."""
+        shipped, local = self._catalog_files()
+        apps = body.get("apps")
+        if not isinstance(apps, list) or not all(isinstance(a, dict) for a in apps):
+            raise ApiError(400, "apps must be a list")
+        for app in apps:
+            if app.get("repo"):
+                app["repo"] = self._clean(str(app["repo"]))  # a token is never written to the catalog
+        try:
+            pid = catalog_mod.save_preset(catalog_mod.load(shipped), local, str(body.get("title", "")),
+                                          str(body.get("version", "")), apps, str(body.get("description", "")))
+        except catalog_mod.CatalogError as exc:
+            raise ApiError(400, str(exc))
+        return dict(self._reload_catalog(), preset=pid, file=local)
+
+    def post_preset_delete(self, query, body):
+        try:
+            catalog_mod.delete_preset(self._catalog_files()[1], str(body.get("id", "")))
+        except catalog_mod.CatalogError as exc:
+            raise ApiError(400, str(exc))
+        return self._reload_catalog()
 
     def get_checks(self, query, body):
         return {"rows": self.checks.detect_all(self._profile(query.get("version", ""))),
@@ -1039,6 +1075,8 @@ class App:
     ROUTES = {
         ("GET", "/api/catalog"): get_catalog,
         ("GET", "/api/checks"): get_checks,
+        ("POST", "/api/catalog/preset"): post_preset_save,
+        ("POST", "/api/catalog/preset/delete"): post_preset_delete,
         ("POST", "/api/checks/install"): post_install,
         ("POST", "/api/mariadb/verify"): post_mariadb_verify,
         ("POST", "/api/mariadb/set-password"): post_mariadb_set,
