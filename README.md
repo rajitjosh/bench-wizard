@@ -1,6 +1,6 @@
 # Bench Wizard
 
-A local web wizard that sets up a Frappe bench (version 15 or 16) on Ubuntu or macOS. It checks
+A local web wizard that sets up a Frappe bench (version 13, 14, 15 or 16) on Ubuntu or macOS. It checks
 prerequisites, installs what is missing, then runs `bench init`, `get-app`, `new-site`
 and `install-app` for the apps you choose, optionally restoring a database backup. It can also
 **add apps to a bench you already have**, add a new site to it from a backup, or **migrate several of its sites
@@ -439,7 +439,7 @@ Each site shows the apps installed on it. On each site:
 
 | Button | What it does |
 |---|---|
-| **Open as Administrator** | Opens the site's desk in a new tab, already signed in, using Frappe's own login. A stopped bench is started first, since the sign-in is kept in its Redis and its web server serves the desk; the tab waits, up to a minute, until both answer. The site's name must open in a browser: names ending in `.localhost` always do; any other needs a line in `/etc/hosts`. |
+| **Open as Administrator** | Opens the site's desk in a new tab, already signed in, using Frappe's own login. A stopped bench is started first, since the sign-in is kept in its Redis and its web server serves the desk; the tab waits, up to a minute, until both answer. The site's name must open in a browser: names ending in `.localhost` always do; any other needs a line in `/etc/hosts`, which the wizard offers to add for you (`127.0.0.1 <site>`, through sudo, so it asks for your password), then signs you in. |
 | **Own port** | Serves the site on a web port of its own as well, so it also opens by IP address from another device. See [below](#a-site-on-a-port-of-its-own). **Remove own port** undoes it. |
 | **Back up** | `bench --site … backup --with-files`. **Back up all** does every site, side by side. |
 | **Config** | Edits the site's `site_config.json`. Passwords and keys show as `********` and keep their value unless you type a new one; the file must stay valid JSON, and the database login (`db_name`, `db_password` and every other `db_*` key) and `encryption_key` cannot be changed or removed, since the database and the site's encrypted values depend on them. |
@@ -804,7 +804,7 @@ folders in your home, and runs without the DevTools pipe, so reopening there ope
 | The extension card never shows *connected* | Start the wizard without `--port`, reload the extension, and make sure ports 47615–47619 are not all taken. |
 | "new benches are set up on Version 15, Version 16 only" | A bench of another version can be used as an existing bench, but the wizard sets up new benches only on the catalog's versions. |
 | **Open as Administrator** says the bench "may need longer" | The bench was started but its Redis did not take the sign-in within a minute. Wait a moment and click it again; the bench's `logs/bench-start.log` shows what it is doing. |
-| "… does not resolve on this machine" | The site's name does not open in a browser. Add `127.0.0.1 <site>` to `/etc/hosts`, or use a site name ending in `.localhost`. |
+| "… does not resolve on this machine" | The site's name does not open in a browser. Let **Open as Administrator** add `127.0.0.1 <site>` to `/etc/hosts` when it asks, or add the line yourself in a terminal (`echo "127.0.0.1 <site>" \| sudo tee -a /etc/hosts`), or use a site name ending in `.localhost`. |
 | A Frappe Cloud site stays *Pending* | The request has not been approved yet. Someone on the site's team must open the approval link while signed in to Frappe Cloud. |
 | A migrate failed with *Missing column* or *Duplicate rows* | The note under the run names the patch. Fix the data or run the patch it depends on, then **Retry failed**. |
 | A site shows "Cannot read its apps" | `bench --site <site> list-apps` failed. Check that MariaDB is running and the site's config is valid. |
