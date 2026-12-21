@@ -168,7 +168,7 @@ class RestorePlanTest(unittest.TestCase):
             ["bench", "--site", s, "restore", "/b/db.sql.gz", "--db-root-password", "rootpw"],
             ["bench", "--site", s, "set-config", "mute_emails", "1"],
             ["bench", "--site", s, "set-config", "pause_scheduler", "1"],
-            ["bench", "--site", s, "mariadb", "-e", planner.SANITIZE_SQL],
+            ["sh", "-c", planner.PIPE_SQL, "sh", planner.SANITIZE_SQL, "bench", "--site", s, "mariadb"],
             ["bench", "--site", s, "migrate"],
             ["bench", "--site", s, "set-admin-password", "adminpw"],
             ["bench", "use", s],
