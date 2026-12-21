@@ -159,7 +159,7 @@ def plan_clone_site(src_bench, src_site, dst_bench, dst_site, root_password, adm
              Step("clone-files", f"copy the files of {src_site}", script("files"), dst_bench)]
     if sanitize:
         steps.append(Step("sanitize", "hold back queued email, webhooks and alerts",
-                          on_site + ["mariadb", "-e", SANITIZE_SQL], dst_bench))
+                          ["sh", "-c", PIPE_SQL, "sh", SANITIZE_SQL] + on_site + ["mariadb"], dst_bench))
     if os.path.realpath(src_bench) != os.path.realpath(dst_bench):  # other code: its schema may be newer
         steps.append(Step("migrate", f"migrate {dst_site}", on_site + ["migrate"], dst_bench))
     argv = on_site + ["set-admin-password", admin_password]
