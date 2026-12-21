@@ -296,3 +296,34 @@ class SudoTest(unittest.TestCase):
     def test_no_input_at_all_when_passwordless_and_command_takes_none(self):
         argv, stdin = checks.sudo_call(["systemctl", "restart", "mariadb"], "pw", None, passwordless=True)
         self.assertIsNone(stdin)
+
+
+class AddHostTest(unittest.TestCase):
+    def run_add(self, text, host="v16.local", sudo_ok=True):
+        from unittest import mock
+        calls = []
+        with tempfile.NamedTemporaryFile("wb", delete=False) as f:
+            f.write(text)
+        self.addCleanup(Path(f.name).unlink)
+        with mock.patch.object(checks, "check_sudo", lambda pw: sudo_ok), \
+                mock.patch.object(checks, "sudo_is_passwordless", lambda: False), \
+                mock.patch.object(checks, "run_cmd", lambda argv, input=None, timeout=0: calls.append((argv, input)) or (0, "")):
+            return checks.add_host(host, "pw", hosts=f.name), calls
+
+    def test_appends_a_line_through_sudo_tee_and_never_joins_the_last_line(self):
+        res, calls = self.run_add(b"127.0.0.1 localhost")
+        self.assertTrue(res["ok"])
+        self.assertEqual(calls[0][0][-3:], ["tee", "-a", calls[0][0][-1]])
+        self.assertEqual(calls[0][1], "pw\n\n127.0.0.1\tv16.local\n")
+
+    def test_leaves_the_file_alone_when_the_name_is_there(self):
+        res, calls = self.run_add(b"127.0.0.1\tlocalhost v16.local  # mine\n")
+        self.assertEqual((res["ok"], calls), (True, []))
+        res, calls = self.run_add(b"# 127.0.0.1 v16.local\n")  # commented out: still missing
+        self.assertEqual(len(calls), 1)
+
+    def test_refuses_odd_names_and_a_wrong_sudo_password(self):
+        self.assertEqual(self.run_add(b"", host="-x")[0]["error"], "bad_host")
+        self.assertEqual(self.run_add(b"", host="a b")[0]["error"], "bad_host")
+        res, calls = self.run_add(b"", sudo_ok=False)
+        self.assertEqual((res["error"], calls), ("wrong_sudo_password", []))
