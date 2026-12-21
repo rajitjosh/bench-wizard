@@ -1126,7 +1126,12 @@ const BENCH_ACTIONS = {
     S.bp.busy = 'login'; S.bp.msg = ''; S.bp.note = starting ? `Starting the bench, then signing in to ${site}. This can take up to a minute.` : ''; render();
     let started = false;
     try {
-      const res = await api('POST', '/api/site/login', { folder: S.bp.folder, site });
+      let res;
+      try { res = await api('POST', '/api/site/login', { folder: S.bp.folder, site }); }
+      catch (err) {
+        if (!err.message.includes('does not resolve') || !await addHost(site)) throw err;
+        res = await api('POST', '/api/site/login', { folder: S.bp.folder, site });
+      }
       started = res.started;
       S.bp.note = started ? `The bench is running now, web on port ${S.bp.d.ports.webserver_port}; ${site} opened signed in as Administrator.` : '';
       if (tab) { tab.opener = null; tab.location = res.url; } else window.location.assign(res.url);
@@ -1320,6 +1325,20 @@ async function installMissing() {
     S.toolsInstalled = true;
   }
   S.installing = ''; render();
+}
+
+// A site name like v16.local reaches no browser until /etc/hosts points it at this machine.
+async function addHost(site) {
+  if (!window.confirm(`${site} does not resolve on this machine. Add "127.0.0.1 ${site}" to /etc/hosts? This needs your sudo password.`)) return false;
+  if (!S.sudo) {
+    const typed = window.prompt('Your sudo password, to edit /etc/hosts:');
+    if (!typed) return false;
+    S.sudo = typed;
+  }
+  const res = await api('POST', '/api/hosts/add', { host: site, sudo_password: S.sudo });
+  if (res.error === 'wrong_sudo_password') S.sudo = '';
+  if (!res.ok) throw new Error(res.error === 'wrong_sudo_password' ? 'sudo did not accept that password.' : (res.log || 'could not edit /etc/hosts'));
+  return true;
 }
 
 async function verifyRoot() {

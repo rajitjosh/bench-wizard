@@ -124,6 +124,9 @@ class App:
     def post_mariadb_set(self, query, body):
         return self.checks.set_mariadb_root(body.get("sudo_password", ""), body.get("password", ""))
 
+    def post_hosts_add(self, query, body):
+        return self.checks.add_host(str(body.get("host") or ""), body.get("sudo_password", ""))
+
     def _clean(self, url):
         """Take any credentials out of a Git URL and keep them for this session."""
         clean, cred = gitauth.split(url)
@@ -1027,6 +1030,7 @@ class App:
         ("POST", "/api/checks/install"): post_install,
         ("POST", "/api/mariadb/verify"): post_mariadb_verify,
         ("POST", "/api/mariadb/set-password"): post_mariadb_set,
+        ("POST", "/api/hosts/add"): post_hosts_add,
         ("POST", "/api/apps/inspect"): post_inspect_app,
         ("POST", "/api/apps/import"): post_import_apps,
         ("POST", "/api/backup/inspect"): post_inspect_backup,

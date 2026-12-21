@@ -312,6 +312,27 @@ def install(check_id, profile, sudo_password, home=None):
     return {"ok": True, "log": "\n".join(log), "error": None}
 
 
+def add_host(host, sudo_password, hosts="/etc/hosts"):
+    """Point a site name at this machine in /etc/hosts, through sudo, so a browser can open it."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host or ""):
+        return {"ok": False, "error": "bad_host", "log": f"cannot add {host!r} to {hosts}"}
+    if not check_sudo(sudo_password or ""):
+        return {"ok": False, "error": "wrong_sudo_password", "log": ""}
+    try:
+        with open(hosts, "rb") as f:
+            text = f.read()
+    except OSError:
+        text = b""
+    if any(f[:1] == [b"127.0.0.1"] and host.encode() in f[1:] for f in (l.split(b"#")[0].split() for l in text.splitlines())):
+        return {"ok": True, "error": None, "log": ""}  # already there
+    line = ("" if not text or text.endswith(b"\n") else "\n") + f"127.0.0.1\t{host}\n"  # never join the last line
+    argv, stdin = sudo_call(["tee", "-a", hosts], sudo_password or "", line, sudo_is_passwordless())
+    rc, out = run_cmd(argv, input=stdin, timeout=30)
+    if rc != 0:
+        return {"ok": False, "error": "command_failed", "log": f"could not write {hosts}"}
+    return {"ok": True, "error": None, "log": ""}
+
+
 def verify_mariadb_root(password):
     env = dict(os.environ, MYSQL_PWD=password or "")
     rc, _ = run_cmd(["mariadb", "-uroot", "-e", "select 1"], env, timeout=20)
