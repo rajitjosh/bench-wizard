@@ -10,7 +10,7 @@ from .existing import unfinished_dir
 MASK = "••••"
 
 # What a restored production copy must not repeat: queued mail, mailbox pulls, webhooks, SMS and Slack alerts.
-# The tables, fields and Email Queue statuses are the same in Frappe v15 and v16.
+# The tables, fields and Email Queue statuses are the same in Frappe v13 to v16.
 SANITIZE_SQL = (
     "SET SQL_SAFE_UPDATES=0; "  # `bench mariadb` starts the client with --safe-updates, which refuses these
     "UPDATE `tabEmail Queue` SET status='Error', error='Held back by Bench Wizard: site restored from a backup' "
@@ -19,6 +19,8 @@ SANITIZE_SQL = (
     "UPDATE `tabWebhook` SET enabled=0; "
     "UPDATE `tabNotification` SET enabled=0 WHERE channel IN ('Slack','SMS');"
 )
+# `bench mariadb -e` exists from v15 on; every version hands the client its stdin, so the SQL is piped in.
+PIPE_SQL = 'sql=$1; shift; printf "%s\\n" "$sql" | "$@"'
 
 
 class PlanError(ValueError):
@@ -372,7 +374,7 @@ def plan(answers, catalog):
         if restore.get("pause_scheduler"):
             add("pause-scheduler", "pause scheduler", on_site + ["set-config", "pause_scheduler", "1"])
         if restore.get("sanitize"):
-            add("sanitize", "hold back queued email, webhooks and alerts", on_site + ["mariadb", "-e", SANITIZE_SQL])
+            add("sanitize", "hold back queued email, webhooks and alerts", ["sh", "-c", PIPE_SQL, "sh", SANITIZE_SQL] + on_site + ["mariadb"])
         in_backup = set(restore.get("backup_apps") or [])
         # migrate imports every installed app, so one the bench lacks must be forgotten first
         for name in restore.get("backup_apps") or []:
